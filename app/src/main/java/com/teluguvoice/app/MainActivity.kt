@@ -264,4 +264,3 @@ fun TeluguVoiceScreen() {
         }
     }
 }
-a
