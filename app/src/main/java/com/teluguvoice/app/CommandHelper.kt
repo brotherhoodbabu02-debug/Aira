@@ -43,7 +43,17 @@ object CommandHelper {
             return setAlarmFromText(context, lower)
         }
 
-        // 3. Call a Contact
+        // 3. Open an App (check BEFORE Call so "Calculator" doesn't match "కాల్")
+        if (containsAny(lower, listOf("open", "ఓపెన్", "తెరువు", "start"))) {
+            return openApp(context, lower)
+        }
+
+        // 4. Play a Song
+        if (containsAny(lower, listOf("song", "music", "paata", "పాట", "పాటలు", "మ్యూజిక్", "play"))) {
+            return playSong(context, text)
+        }
+
+        // 5. Call a Contact
         if (containsAny(lower, listOf("call", "కాల్", "ఫోన్", "phone"))) {
             val nameQuery = extractNameForCall(text)
             if (nameQuery.isBlank()) {
@@ -53,16 +63,6 @@ object CommandHelper {
                 return CommandResult.NeedContactsPermission(nameQuery)
             }
             return searchContactForCall(context, nameQuery)
-        }
-
-        // 4. Play a Song
-        if (containsAny(lower, listOf("song", "music", "paata", "పాట", "పాటలు", "మ్యూజిక్", "play"))) {
-            return playSong(context, text)
-        }
-
-        // 5. Open an App
-        if (containsAny(lower, listOf("open", "ఓపెన్", "తెరువు", "start"))) {
-            return openApp(context, lower)
         }
 
         return CommandResult.Error("Ee command naaku ardham kaledu. Torch, Alarm, Call, Open App, leda Song ani cheppandi.")
@@ -178,6 +178,9 @@ object CommandHelper {
 
     private fun consonantSkeleton(word: String): String {
         return word.lowercase()
+            .replace("ch", "#")
+            .replace("c", "k")
+            .replace("#", "c")
             .replace("ph", "f")
             .replace("bh", "b")
             .replace("dh", "d")
@@ -186,7 +189,6 @@ object CommandHelper {
             .replace("gh", "g")
             .replace("jh", "j")
             .replace("sh", "s")
-            .replace("ch", "c")
             .replace("w", "v")
             .replace("z", "s")
             .replace("m", "n")
@@ -194,23 +196,39 @@ object CommandHelper {
             .replace(Regex("(.)\\1+"), "$1")
     }
 
-    private fun matchesFuzzy(targetRaw: String, queryVariants: List<String>): Boolean {
+    private fun matchScore(targetRaw: String, queryVariants: List<String>): Int {
         val targetLower = targetRaw.lowercase()
         val targetRoman = teluguToEnglish(targetLower)
-        val targetSimple = simplifyPhonetic(targetRoman)
-        val targetWords = targetRoman.split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+        val targetClean = targetRoman.replace(Regex("[^a-z0-9 ]"), " ").trim().replace(Regex("\\s+"), " ")
+        val targetSimple = simplifyPhonetic(targetClean)
+        val targetWords = targetClean.split(" ").filter { it.isNotBlank() }
 
+        var bestScore = 0
         for (variant in queryVariants) {
-            val vSimple = simplifyPhonetic(variant)
-            if (targetLower.contains(variant) ||
-                targetRoman.contains(variant) ||
-                (vSimple.length >= 2 && targetSimple.contains(vSimple))
-            ) {
-                return true
+            val vClean = variant.lowercase().trim()
+            val vSimple = simplifyPhonetic(vClean)
+
+            // 3 = Exact whole name match (e.g., "Nanna ❤️" -> "nanna" == "nanna")
+            if (targetClean == vClean || targetSimple == vSimple) {
+                return 3
             }
 
-            // Word-level consonant skeleton matching (e.g. pitar -> ptr == peter -> ptr)
-            val vWords = variant.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+            // 2 = Exact whole word match (e.g., "Nanna Jio" contains word "nanna", not "pedananna")
+            if (targetWords.any { it == vClean || simplifyPhonetic(it) == vSimple }) {
+                bestScore = maxOf(bestScore, 2)
+                continue
+            }
+
+            // 1 = Substring or consonant skeleton match
+            if (targetLower.contains(vClean) ||
+                targetRoman.contains(vClean) ||
+                (vSimple.length >= 2 && targetSimple.contains(vSimple))
+            ) {
+                bestScore = maxOf(bestScore, 1)
+                continue
+            }
+
+            val vWords = vClean.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
             if (vWords.isNotEmpty() && vWords.all { vw ->
                     val vSkel = consonantSkeleton(vw)
                     vSkel.length >= 3 && targetWords.any { tw ->
@@ -219,10 +237,10 @@ object CommandHelper {
                     }
                 }
             ) {
-                return true
+                bestScore = maxOf(bestScore, 1)
             }
         }
-        return false
+        return bestScore
     }
 
     fun searchContactForCall(context: Context, queryName: String): CommandResult {
@@ -253,16 +271,28 @@ object CommandHelper {
         }
 
         val searchVariants = buildSearchVariants(queryName)
-        val matches = allContacts.filter { contact ->
-            matchesFuzzy(contact.name, searchVariants)
+        val scoredMatches = allContacts
+            .map { contact -> contact to matchScore(contact.name, searchVariants) }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+
+        if (scoredMatches.isEmpty()) {
+            return CommandResult.Error(
+                "'$queryName' dorakaledu (Contacts: ${allContacts.size}, Tried: ${searchVariants.joinToString("/")})"
+            )
+        }
+
+        // If there are exact/whole-word matches (score >= 2), ignore weak substring matches like "Pedananna"
+        val topScore = scoredMatches.first().second
+        val finalMatches = if (topScore >= 2) {
+            scoredMatches.filter { it.second >= 2 }.map { it.first }
+        } else {
+            scoredMatches.map { it.first }
         }
 
         return when {
-            matches.isEmpty() -> CommandResult.Error(
-                "'$queryName' dorakaledu (Contacts: ${allContacts.size}, Tried: ${searchVariants.joinToString("/")})"
-            )
-            matches.size == 1 -> CommandResult.ConfirmCall(matches[0])
-            else -> CommandResult.MultipleContacts(matches.take(5))
+            finalMatches.size == 1 -> CommandResult.ConfirmCall(finalMatches[0])
+            else -> CommandResult.MultipleContacts(finalMatches.take(5))
         }
     }
 
@@ -369,6 +399,7 @@ object CommandHelper {
             "ఫోన్‌పే" to "phonepe",
             "పేటీఎం" to "paytm",
             "క్యాలిక్యులేటర్" to "calculator",
+            "కాల్క్యులేటర్" to "calculator",
             "సుడోకు" to "sudoku"
         )
 
@@ -394,15 +425,22 @@ object CommandHelper {
         val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(mainIntent, 0)
 
-        for (app in apps) {
-            val label = app.loadLabel(pm).toString()
-            val pkg = app.activityInfo.packageName
-            if (matchesFuzzy(label, appVariants) || matchesFuzzy(pkg, appVariants)) {
-                val launchIntent = pm.getLaunchIntentForPackage(pkg)
-                if (launchIntent != null) {
-                    context.startActivity(launchIntent)
-                    return CommandResult.Success("$label open chestunnanu.")
-                }
+        val matchedApp = apps
+            .map { app ->
+                val label = app.loadLabel(pm).toString()
+                val pkg = app.activityInfo.packageName
+                val score = maxOf(matchScore(label, appVariants), matchScore(pkg, appVariants))
+                Triple(app, label, score)
+            }
+            .filter { it.third > 0 }
+            .maxByOrNull { it.third }
+
+        if (matchedApp != null) {
+            val pkg = matchedApp.first.activityInfo.packageName
+            val launchIntent = pm.getLaunchIntentForPackage(pkg)
+            if (launchIntent != null) {
+                context.startActivity(launchIntent)
+                return CommandResult.Success("${matchedApp.second} open chestunnanu.")
             }
         }
         return CommandResult.Error("'$cleaned' dorakaledu (Apps found: ${apps.size})")
