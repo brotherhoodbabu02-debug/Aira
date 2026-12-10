@@ -44,7 +44,7 @@ object CommandHelper {
         }
 
         // 3. Call a Contact
-        if (containsAny(lower, listOf("call", "కాల్", "ఫోన్ చేయి", "phone cheyi"))) {
+        if (containsAny(lower, listOf("call", "కాల్", "ఫోన్", "phone"))) {
             val nameQuery = extractNameForCall(text)
             if (nameQuery.isBlank()) {
                 return CommandResult.Error("Evariki call cheyalo peru sarigga vinapadaledu. Malli cheppandi.")
@@ -146,19 +146,31 @@ object CommandHelper {
     }
 
     private fun extractNameForCall(text: String): String {
-        val wordsToRemove = listOf(
-            "call", "cheyi", "cheyandi", "ki", "ku", "phone",
-            "కాల్", "చేయి", "చేయండి", "ఫోన్", "కి", "కు", "కు "
+        val removeWords = listOf(
+            "call", "phone", "cheyyi", "cheyi", "cheyandi", "chey",
+            "కాల్", "ఫోన్", "చెయ్యి", "చేయి", "చేయండి", "చెయ్", "కొట్టు"
         )
-        var cleaned = text
-        for (word in wordsToRemove) {
-            cleaned = cleaned.replace(word, " ", ignoreCase = true)
+        var cleaned = text.lowercase()
+        for (word in removeWords) {
+            cleaned = cleaned.replace(word, " ")
         }
-        return cleaned.trim().replace(Regex("\\s+"), " ")
+        val tokens = cleaned.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val suffixes = listOf("గారికి", "గారు", "కి", "కు", "ని", "ను", "తో", "ki", "ku", "ni", "nu")
+        val cleanedTokens = tokens.mapNotNull { token ->
+            var t = token
+            for (s in suffixes) {
+                if (t.endsWith(s) && t.length > s.length + 1) {
+                    t = t.removeSuffix(s)
+                    break
+                }
+            }
+            if (t in suffixes) null else t
+        }
+        return cleanedTokens.joinToString(" ").trim()
     }
 
     fun searchContactForCall(context: Context, queryName: String): CommandResult {
-        val matches = mutableListOf<ContactMatch>()
+        val allContacts = mutableListOf<ContactMatch>()
         val seenNumbers = mutableSetOf<String>()
 
         val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
@@ -166,19 +178,17 @@ object CommandHelper {
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
             ContactsContract.CommonDataKinds.Phone.NUMBER
         )
-        val selection = "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?"
-        val selectionArgs = arrayOf("%$queryName%")
 
         try {
-            context.contentResolver.query(uri, projection, selection, selectionArgs, null)?.use { cursor ->
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
                 val nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
                 val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
                 while (cursor.moveToNext()) {
                     val name = cursor.getString(nameIdx) ?: continue
                     val number = cursor.getString(numIdx)?.trim() ?: continue
-                    val normalized = number.replace(Regex("[\\s-]"), "")
-                    if (seenNumbers.add("$name|$normalized")) {
-                        matches.add(ContactMatch(name, number))
+                    val normalizedNum = number.replace(Regex("[\\s-]"), "")
+                    if (seenNumbers.add("$name|$normalizedNum")) {
+                        allContacts.add(ContactMatch(name, number))
                     }
                 }
             }
@@ -186,11 +196,99 @@ object CommandHelper {
             return CommandResult.Error("Contacts chudadam lo error vachindi.")
         }
 
+        val searchVariants = buildSearchVariants(queryName)
+        val matches = allContacts.filter { contact ->
+            val contactLower = contact.name.lowercase()
+            val contactRoman = teluguToEnglish(contactLower)
+            searchVariants.any { variant ->
+                contactLower.contains(variant) || contactRoman.contains(variant)
+            }
+        }
+
         return when {
             matches.isEmpty() -> CommandResult.Error("'$queryName' ane peru tho contact dorakaledu.")
             matches.size == 1 -> CommandResult.ConfirmCall(matches[0])
             else -> CommandResult.MultipleContacts(matches.take(5))
         }
+    }
+
+    private fun buildSearchVariants(query: String): List<String> {
+        val variants = mutableSetOf<String>()
+        val qLower = query.lowercase().trim()
+        variants.add(qLower)
+
+        val transliterated = teluguToEnglish(qLower)
+        if (transliterated.isNotBlank()) {
+            variants.add(transliterated)
+        }
+
+        val familyAliases = mapOf(
+            "నాన్న" to listOf("nanna", "dad", "father", "nana"),
+            "nanna" to listOf("నాన్న", "dad", "father"),
+            "అమ్మ" to listOf("amma", "mom", "mother", "mummy"),
+            "amma" to listOf("అమ్మ", "mom", "mother", "mummy"),
+            "అన్న" to listOf("anna", "annayya", "brother"),
+            "అక్క" to listOf("akka", "akkayya", "sister"),
+            "తమ్ముడు" to listOf("thammudu", "tammudu", "brother"),
+            "చెల్లి" to listOf("chelli", "sister"),
+            "బాబాయ్" to listOf("babai", "uncle"),
+            "మామ" to listOf("mama", "uncle")
+        )
+        for ((key, list) in familyAliases) {
+            if (qLower.contains(key) || transliterated.contains(key)) {
+                variants.addAll(list)
+            }
+        }
+
+        return variants.filter { it.length >= 2 }
+    }
+
+    private fun teluguToEnglish(input: String): String {
+        val vowels = mapOf(
+            'అ' to "a", 'ఆ' to "a", 'ఇ' to "i", 'ఈ' to "i", 'ఉ' to "u", 'ఊ' to "u",
+            'ఎ' to "e", 'ఏ' to "e", 'ఐ' to "ai", 'ఒ' to "o", 'ఓ' to "o", 'ఔ' to "au"
+        )
+        val vowelSigns = mapOf(
+            'ా' to "a", 'ి' to "i", 'ీ' to "i", 'ు' to "u", 'ూ' to "u",
+            'ె' to "e", 'ే' to "e", 'ై' to "ai", 'ొ' to "o", 'ో' to "o", 'ౌ' to "au",
+            'ృ' to "ru"
+        )
+        val consonants = mapOf(
+            'క' to "k", 'ఖ' to "kh", 'గ' to "g", 'ఘ' to "gh",
+            'చ' to "ch", 'ఛ' to "ch", 'జ' to "j", 'ఝ' to "jh",
+            'ట' to "t", 'ఠ' to "th", 'డ' to "d", 'ఢ' to "dh", 'ణ' to "n",
+            'త' to "t", 'థ' to "th", 'ద' to "d", 'ధ' to "dh", 'న' to "n",
+            'ప' to "p", 'ఫ' to "f", 'బ' to "b", 'భ' to "bh", 'మ' to "m",
+            'య' to "y", 'ర' to "r", 'ల' to "l", 'వ' to "v",
+            'శ' to "sh", 'ష' to "sh", 'స' to "s", 'హ' to "h", 'ళ' to "l", 'ఱ' to "r"
+        )
+        val virama = '్'
+        val anusvara = 'ం'
+
+        val sb = StringBuilder()
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            when {
+                vowels.containsKey(ch) -> sb.append(vowels[ch])
+                consonants.containsKey(ch) -> {
+                    sb.append(consonants[ch])
+                    val next = if (i + 1 < input.length) input[i + 1] else null
+                    if (next == virama) {
+                        i++ // skip implicit 'a'
+                    } else if (next != null && vowelSigns.containsKey(next)) {
+                        sb.append(vowelSigns[next])
+                        i++
+                    } else if (next != ' ' && next != null) {
+                        sb.append('a')
+                    }
+                }
+                ch == anusvara -> sb.append('m')
+                ch in 'a'..'z' || ch in '0'..'9' || ch == ' ' -> sb.append(ch)
+            }
+            i++
+        }
+        return sb.toString().trim()
     }
 
     fun dialNumber(context: Context, phoneNumber: String) {
@@ -202,30 +300,53 @@ object CommandHelper {
         val aliases = mapOf(
             "వాట్సాప్" to "whatsapp",
             "యూట్యూబ్" to "youtube",
+            "ఇన్‌స్టాగ్రామ్" to "instagram",
+            "ఇంస్టాగ్రామ్" to "instagram",
+            "ఇన్స్టాగ్రామ్" to "instagram",
+            "ఫేస్‌బుక్" to "facebook",
+            "ఫేస్బుక్" to "facebook",
+            "టెలిగ్రామ్" to "telegram",
+            "స్పాటిఫై" to "spotify",
             "క్రోమ్" to "chrome",
             "కెమెరా" to "camera",
             "సెట్టింగ్స్" to "settings",
             "మ్యాప్స్" to "maps",
+            "జీమెయిల్" to "gmail",
+            "ఫోన్‌పే" to "phonepe",
+            "పేటీఎం" to "paytm",
             "క్యాలిక్యులేటర్" to "calculator"
         )
 
-        var searchText = lower
+        var cleaned = lower
+        val removeWords = listOf(
+            "open", "start", "cheyyi", "cheyi", "cheyandi", "app",
+            "ఓపెన్", "తెరువు", "చెయ్యి", "చేయి", "చేయండి", "యాప్"
+        )
+        for (w in removeWords) {
+            cleaned = cleaned.replace(w, " ")
+        }
+        cleaned = cleaned.trim()
+
         for ((telugu, english) in aliases) {
-            if (searchText.contains(telugu)) {
-                searchText = english
+            if (cleaned.contains(telugu)) {
+                cleaned = english
                 break
             }
         }
 
+        val romanCleaned = teluguToEnglish(cleaned)
         val pm = context.packageManager
         val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(mainIntent, 0)
 
         for (app in apps) {
             val label = app.loadLabel(pm).toString()
-            if (searchText.contains(label.lowercase()) || label.lowercase().contains(
-                    searchText.replace("open", "").replace("ఓపెన్", "").replace("cheyi", "").trim()
-                )
+            val labelLower = label.lowercase()
+            if (cleaned.isNotBlank() && (
+                    labelLower.contains(cleaned) ||
+                        cleaned.contains(labelLower) ||
+                        (romanCleaned.length >= 3 && labelLower.contains(romanCleaned))
+                    )
             ) {
                 val pkg = app.activityInfo.packageName
                 val launchIntent = pm.getLaunchIntentForPackage(pkg)
@@ -235,11 +356,14 @@ object CommandHelper {
                 }
             }
         }
-        return CommandResult.Error("Aa app mee phone lo dorakaledu.")
+        return CommandResult.Error("'$cleaned' app mee phone lo dorakaledu.")
     }
 
     private fun playSong(context: Context, text: String): CommandResult {
-        val removeWords = listOf("play", "song", "music", "paata", "cheyi", "పెట్టు", "పాట", "పాటలు", "మ్యూజిక్", "వేయి")
+        val removeWords = listOf(
+            "play", "song", "music", "paata", "cheyyi", "cheyi",
+            "పెట్టు", "పాట", "పాటలు", "మ్యూజిక్", "వేయి", "చెయ్యి", "చేయి"
+        )
         var songQuery = text
         for (w in removeWords) {
             songQuery = songQuery.replace(w, " ", ignoreCase = true)
