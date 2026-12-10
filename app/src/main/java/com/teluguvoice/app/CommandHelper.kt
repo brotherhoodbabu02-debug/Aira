@@ -176,6 +176,55 @@ object CommandHelper {
             .replace(Regex("(.)\\1+"), "$1")
     }
 
+    private fun consonantSkeleton(word: String): String {
+        return word.lowercase()
+            .replace("ph", "f")
+            .replace("bh", "b")
+            .replace("dh", "d")
+            .replace("th", "t")
+            .replace("kh", "k")
+            .replace("gh", "g")
+            .replace("jh", "j")
+            .replace("sh", "s")
+            .replace("ch", "c")
+            .replace("w", "v")
+            .replace("z", "s")
+            .replace("m", "n")
+            .replace(Regex("[aeiou]"), "")
+            .replace(Regex("(.)\\1+"), "$1")
+    }
+
+    private fun matchesFuzzy(targetRaw: String, queryVariants: List<String>): Boolean {
+        val targetLower = targetRaw.lowercase()
+        val targetRoman = teluguToEnglish(targetLower)
+        val targetSimple = simplifyPhonetic(targetRoman)
+        val targetWords = targetRoman.split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+
+        for (variant in queryVariants) {
+            val vSimple = simplifyPhonetic(variant)
+            if (targetLower.contains(variant) ||
+                targetRoman.contains(variant) ||
+                (vSimple.length >= 2 && targetSimple.contains(vSimple))
+            ) {
+                return true
+            }
+
+            // Word-level consonant skeleton matching (e.g. pitar -> ptr == peter -> ptr)
+            val vWords = variant.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+            if (vWords.isNotEmpty() && vWords.all { vw ->
+                    val vSkel = consonantSkeleton(vw)
+                    vSkel.length >= 3 && targetWords.any { tw ->
+                        val tSkel = consonantSkeleton(tw)
+                        tSkel == vSkel || (tSkel.length >= 3 && (vSkel.contains(tSkel) || tSkel.contains(vSkel)))
+                    }
+                }
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
     fun searchContactForCall(context: Context, queryName: String): CommandResult {
         val allContacts = mutableListOf<ContactMatch>()
         val seenNumbers = mutableSetOf<String>()
@@ -205,15 +254,7 @@ object CommandHelper {
 
         val searchVariants = buildSearchVariants(queryName)
         val matches = allContacts.filter { contact ->
-            val contactLower = contact.name.lowercase()
-            val contactRoman = teluguToEnglish(contactLower)
-            val contactSimple = simplifyPhonetic(contactRoman)
-            searchVariants.any { variant ->
-                val vSimple = simplifyPhonetic(variant)
-                contactLower.contains(variant) ||
-                    contactRoman.contains(variant) ||
-                    (vSimple.length >= 2 && contactSimple.contains(vSimple))
-            }
+            matchesFuzzy(contact.name, searchVariants)
         }
 
         return when {
@@ -296,7 +337,7 @@ object CommandHelper {
                         sb.append('a')
                     }
                 }
-                ch == anusvara -> sb.append('m')
+                ch == anusvara -> sb.append('n')
                 ch in 'a'..'z' || ch in '0'..'9' || ch == ' ' -> sb.append(ch)
             }
             i++
@@ -332,8 +373,8 @@ object CommandHelper {
         )
 
         var cleaned = lower
-        cleaned = cleaned.replace(Regex("\\b(open|start|cheyyi|cheyi|cheyandi|app)\\b"), " ")
-        val teluguRemove = listOf("ఓపెన్", "తెరువు", "చెయ్యి", "చేయి", "చేయండి", "యాప్")
+        cleaned = cleaned.replace(Regex("\\b(open|start|cheyyi|cheyi|cheyandi|chey|app)\\b"), " ")
+        val teluguRemove = listOf("ఓపెన్", "తెరువు", "చెయ్యి", "చేయి", "చేయండి", "చెయ్", "యాప్")
         for (w in teluguRemove) {
             cleaned = cleaned.replace(w, " ")
         }
@@ -347,10 +388,7 @@ object CommandHelper {
         }
 
         val romanCleaned = teluguToEnglish(cleaned)
-        val searchTokens = (cleaned.split(" ") + romanCleaned.split(" "))
-            .map { it.trim() }
-            .filter { it.length >= 3 }
-            .distinct()
+        val appVariants = listOf(cleaned, romanCleaned).filter { it.isNotBlank() }
 
         val pm = context.packageManager
         val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -358,10 +396,9 @@ object CommandHelper {
 
         for (app in apps) {
             val label = app.loadLabel(pm).toString()
-            val labelLower = label.lowercase()
-            val pkgLower = app.activityInfo.packageName.lowercase()
-            if (searchTokens.any { token -> labelLower.contains(token) || pkgLower.contains(token) }) {
-                val launchIntent = pm.getLaunchIntentForPackage(app.activityInfo.packageName)
+            val pkg = app.activityInfo.packageName
+            if (matchesFuzzy(label, appVariants) || matchesFuzzy(pkg, appVariants)) {
+                val launchIntent = pm.getLaunchIntentForPackage(pkg)
                 if (launchIntent != null) {
                     context.startActivity(launchIntent)
                     return CommandResult.Success("$label open chestunnanu.")
@@ -373,8 +410,8 @@ object CommandHelper {
 
     private fun playSong(context: Context, text: String): CommandResult {
         var songQuery = text
-        songQuery = songQuery.replace(Regex("\\b(play|song|music|paata|cheyyi|cheyi)\\b", RegexOption.IGNORE_CASE), " ")
-        val removeWords = listOf("పెట్టు", "పాట", "పాటలు", "మ్యూజిక్", "వేయి", "చెయ్యి", "చేయి")
+        songQuery = songQuery.replace(Regex("\\b(play|song|music|paata|cheyyi|cheyi|chey)\\b", RegexOption.IGNORE_CASE), " ")
+        val removeWords = listOf("పెట్టు", "పాట", "పాటలు", "మ్యూజిక్", "వేయి", "చెయ్యి", "చేయి", "చెయ్")
         for (w in removeWords) {
             songQuery = songQuery.replace(w, " ", ignoreCase = true)
         }
