@@ -146,14 +146,13 @@ object CommandHelper {
     }
 
     private fun extractNameForCall(text: String): String {
-        val removeWords = listOf(
-            "call", "phone", "cheyyi", "cheyi", "cheyandi", "chey",
-            "కాల్", "ఫోన్", "చెయ్యి", "చేయి", "చేయండి", "చెయ్", "కొట్టు"
-        )
         var cleaned = text.lowercase()
-        for (word in removeWords) {
+        cleaned = cleaned.replace(Regex("\\b(call|phone|cheyyi|cheyi|cheyandi|chey|to)\\b"), " ")
+        val teluguRemove = listOf("కాల్", "ఫోన్", "చెయ్యి", "చేయి", "చేయండి", "చెయ్", "కొట్టు")
+        for (word in teluguRemove) {
             cleaned = cleaned.replace(word, " ")
         }
+
         val tokens = cleaned.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
         val suffixes = listOf("గారికి", "గారు", "కి", "కు", "ని", "ను", "తో", "ki", "ku", "ni", "nu")
         val cleanedTokens = tokens.mapNotNull { token ->
@@ -167,6 +166,14 @@ object CommandHelper {
             if (t in suffixes) null else t
         }
         return cleanedTokens.joinToString(" ").trim()
+    }
+
+    private fun simplifyPhonetic(s: String): String {
+        return s.lowercase()
+            .replace("oo", "u")
+            .replace("ee", "i")
+            .replace("aa", "a")
+            .replace(Regex("(.)\\1+"), "$1")
     }
 
     fun searchContactForCall(context: Context, queryName: String): CommandResult {
@@ -193,20 +200,26 @@ object CommandHelper {
                 }
             }
         } catch (e: Exception) {
-            return CommandResult.Error("Contacts chudadam lo error vachindi.")
+            return CommandResult.Error("Contacts chudadam lo error: ${e.message}")
         }
 
         val searchVariants = buildSearchVariants(queryName)
         val matches = allContacts.filter { contact ->
             val contactLower = contact.name.lowercase()
             val contactRoman = teluguToEnglish(contactLower)
+            val contactSimple = simplifyPhonetic(contactRoman)
             searchVariants.any { variant ->
-                contactLower.contains(variant) || contactRoman.contains(variant)
+                val vSimple = simplifyPhonetic(variant)
+                contactLower.contains(variant) ||
+                    contactRoman.contains(variant) ||
+                    (vSimple.length >= 2 && contactSimple.contains(vSimple))
             }
         }
 
         return when {
-            matches.isEmpty() -> CommandResult.Error("'$queryName' ane peru tho contact dorakaledu.")
+            matches.isEmpty() -> CommandResult.Error(
+                "'$queryName' dorakaledu (Contacts: ${allContacts.size}, Tried: ${searchVariants.joinToString("/")})"
+            )
             matches.size == 1 -> CommandResult.ConfirmCall(matches[0])
             else -> CommandResult.MultipleContacts(matches.take(5))
         }
@@ -275,11 +288,11 @@ object CommandHelper {
                     sb.append(consonants[ch])
                     val next = if (i + 1 < input.length) input[i + 1] else null
                     if (next == virama) {
-                        i++ // skip implicit 'a'
+                        i++
                     } else if (next != null && vowelSigns.containsKey(next)) {
                         sb.append(vowelSigns[next])
                         i++
-                    } else if (next != ' ' && next != null) {
+                    } else {
                         sb.append('a')
                     }
                 }
@@ -314,18 +327,17 @@ object CommandHelper {
             "జీమెయిల్" to "gmail",
             "ఫోన్‌పే" to "phonepe",
             "పేటీఎం" to "paytm",
-            "క్యాలిక్యులేటర్" to "calculator"
+            "క్యాలిక్యులేటర్" to "calculator",
+            "సుడోకు" to "sudoku"
         )
 
         var cleaned = lower
-        val removeWords = listOf(
-            "open", "start", "cheyyi", "cheyi", "cheyandi", "app",
-            "ఓపెన్", "తెరువు", "చెయ్యి", "చేయి", "చేయండి", "యాప్"
-        )
-        for (w in removeWords) {
+        cleaned = cleaned.replace(Regex("\\b(open|start|cheyyi|cheyi|cheyandi|app)\\b"), " ")
+        val teluguRemove = listOf("ఓపెన్", "తెరువు", "చెయ్యి", "చేయి", "చేయండి", "యాప్")
+        for (w in teluguRemove) {
             cleaned = cleaned.replace(w, " ")
         }
-        cleaned = cleaned.trim()
+        cleaned = cleaned.trim().replace(Regex("\\s+"), " ")
 
         for ((telugu, english) in aliases) {
             if (cleaned.contains(telugu)) {
@@ -335,6 +347,11 @@ object CommandHelper {
         }
 
         val romanCleaned = teluguToEnglish(cleaned)
+        val searchTokens = (cleaned.split(" ") + romanCleaned.split(" "))
+            .map { it.trim() }
+            .filter { it.length >= 3 }
+            .distinct()
+
         val pm = context.packageManager
         val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(mainIntent, 0)
@@ -342,29 +359,22 @@ object CommandHelper {
         for (app in apps) {
             val label = app.loadLabel(pm).toString()
             val labelLower = label.lowercase()
-            if (cleaned.isNotBlank() && (
-                    labelLower.contains(cleaned) ||
-                        cleaned.contains(labelLower) ||
-                        (romanCleaned.length >= 3 && labelLower.contains(romanCleaned))
-                    )
-            ) {
-                val pkg = app.activityInfo.packageName
-                val launchIntent = pm.getLaunchIntentForPackage(pkg)
+            val pkgLower = app.activityInfo.packageName.lowercase()
+            if (searchTokens.any { token -> labelLower.contains(token) || pkgLower.contains(token) }) {
+                val launchIntent = pm.getLaunchIntentForPackage(app.activityInfo.packageName)
                 if (launchIntent != null) {
                     context.startActivity(launchIntent)
                     return CommandResult.Success("$label open chestunnanu.")
                 }
             }
         }
-        return CommandResult.Error("'$cleaned' app mee phone lo dorakaledu.")
+        return CommandResult.Error("'$cleaned' dorakaledu (Apps found: ${apps.size})")
     }
 
     private fun playSong(context: Context, text: String): CommandResult {
-        val removeWords = listOf(
-            "play", "song", "music", "paata", "cheyyi", "cheyi",
-            "పెట్టు", "పాట", "పాటలు", "మ్యూజిక్", "వేయి", "చెయ్యి", "చేయి"
-        )
         var songQuery = text
+        songQuery = songQuery.replace(Regex("\\b(play|song|music|paata|cheyyi|cheyi)\\b", RegexOption.IGNORE_CASE), " ")
+        val removeWords = listOf("పెట్టు", "పాట", "పాటలు", "మ్యూజిక్", "వేయి", "చెయ్యి", "చేయి")
         for (w in removeWords) {
             songQuery = songQuery.replace(w, " ", ignoreCase = true)
         }
