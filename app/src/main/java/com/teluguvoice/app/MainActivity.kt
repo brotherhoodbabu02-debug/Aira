@@ -13,18 +13,21 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -71,11 +74,24 @@ fun TeluguVoiceScreen() {
         )
     }
 
+    var hasContactsPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_CONTACTS
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
     var isListening by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Matladataniki Mic button nokkandi") }
-    var spokenText by remember { mutableStateOf("Meeru matladina Telugu ikkada kanipistundi...") }
+    var spokenText by remember { mutableStateOf("Commands: Torch on, 6 ki alarm pettu, Amma ki call cheyi, WhatsApp open cheyi, Song play cheyi") }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
+    var pendingCallContact by remember { mutableStateOf<ContactMatch?>(null) }
+    var multipleContacts by remember { mutableStateOf<List<ContactMatch>>(emptyList()) }
+    var askContactsConsentForName by remember { mutableStateOf<String?>(null) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasMicPermission = granted
@@ -86,8 +102,49 @@ fun TeluguVoiceScreen() {
         }
     }
 
+    val contactsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasContactsPermission = granted
+        val queryName = askContactsConsentForName
+        askContactsConsentForName = null
+        if (granted && !queryName.isNullOrBlank()) {
+            when (val res = CommandHelper.searchContactForCall(context, queryName)) {
+                is CommandResult.ConfirmCall -> pendingCallContact = res.contact
+                is CommandResult.MultipleContacts -> multipleContacts = res.matches
+                is CommandResult.Error -> statusText = res.message
+                else -> {}
+            }
+        } else if (!granted) {
+            statusText = "Contacts permission lekapothe peru chusi call cheyadam kudaradu."
+        }
+    }
+
     val speechRecognizer = remember {
         SpeechRecognizer.createSpeechRecognizer(context)
+    }
+
+    fun handleSpokenCommand(text: String) {
+        pendingCallContact = null
+        multipleContacts = emptyList()
+        askContactsConsentForName = null
+
+        when (val result = CommandHelper.processCommand(context, text, hasContactsPermission)) {
+            is CommandResult.Success -> statusText = result.message
+            is CommandResult.Error -> statusText = result.message
+            is CommandResult.NeedContactsPermission -> {
+                askContactsConsentForName = result.queryName
+                statusText = "Call cheyadaniki Contacts permission kavali."
+            }
+            is CommandResult.ConfirmCall -> {
+                pendingCallContact = result.contact
+                statusText = "${result.contact.name} ki call cheyyala?"
+            }
+            is CommandResult.MultipleContacts -> {
+                multipleContacts = result.matches
+                statusText = "Okati kante ekkuva contacts unnayi. Select cheyandi:"
+            }
+        }
     }
 
     DisposableEffect(Unit) {
@@ -120,8 +177,9 @@ fun TeluguVoiceScreen() {
                 isListening = false
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 if (!matches.isNullOrEmpty()) {
-                    spokenText = matches[0]
-                    statusText = "Matladataniki Mic button nokkandi"
+                    val recognized = matches[0]
+                    spokenText = recognized
+                    handleSpokenCommand(recognized)
                 }
             }
 
@@ -193,35 +251,134 @@ fun TeluguVoiceScreen() {
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(
-                        onClick = { permissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                        onClick = { micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
                     ) {
                         Text("Sare, Permission Ivvandi")
                     }
                 }
             }
         } else {
-            Card(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(vertical = 24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                )
+                    .padding(vertical = 16.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
                 ) {
                     Text(
                         text = spokenText,
-                        fontSize = 22.sp,
+                        fontSize = 20.sp,
                         textAlign = TextAlign.Center,
-                        fontWeight = FontWeight.Medium
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp)
                     )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // DPDP Consent Card for Contacts
+                if (askContactsConsentForName != null) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Contacts Permission Enduku Kavali?",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 16.sp
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Meeru cheppina peru tho phone number kanukkovadaniki maatrame Contacts chustamu. Mee contacts ekkada save/upload cheyyamu.",
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row {
+                                OutlinedButton(onClick = { askContactsConsentForName = null }) {
+                                    Text("Vaddu")
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Button(onClick = {
+                                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                }) {
+                                    Text("Permission Ivvandi")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Single Contact Confirmation Card
+                pendingCallContact?.let { contact ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "${contact.name} (${contact.phoneNumber}) ki call cheyyala?",
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row {
+                                OutlinedButton(onClick = {
+                                    pendingCallContact = null
+                                    statusText = "Call cancel chesanu."
+                                }) {
+                                    Text("Vaddu")
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Button(onClick = {
+                                    CommandHelper.dialNumber(context, contact.phoneNumber)
+                                    pendingCallContact = null
+                                }) {
+                                    Text("Sare, Dial Cheyi")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Multiple Contacts Selection Card (Never Guess)
+                if (multipleContacts.isNotEmpty()) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Evariki call cheyalo select cheyandi:",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            multipleContacts.forEach { contact ->
+                                OutlinedButton(
+                                    onClick = {
+                                        multipleContacts = emptyList()
+                                        pendingCallContact = contact
+                                        statusText = "${contact.name} ki call cheyyala?"
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                ) {
+                                    Text("${contact.name} - ${contact.phoneNumber}")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -237,7 +394,7 @@ fun TeluguVoiceScreen() {
             Button(
                 onClick = {
                     if (!hasMicPermission) {
-                        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     } else if (isListening) {
                         speechRecognizer.stopListening()
                         isListening = false
