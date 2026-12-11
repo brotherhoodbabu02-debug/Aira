@@ -7,4 +7,3 @@
     android:description="Telugu Voice WhatsApp helper (stops on banking and password screens)"
     android:notificationTimeout="150"
     android:packageNames="com.whatsapp,com.whatsapp.w4b" />
-1
