@@ -44,6 +44,7 @@ sealed class PendingAction {
     data class SendWhatsApp(val contact: ContactMatch, val message: String) : PendingAction()
     data class SetAlarm(val hour: Int, val minute: Int) : PendingAction()
     object CallEmergency112 : PendingAction()
+    object CallCyberCrime1930 : PendingAction()
 }
 
 class MainActivity : ComponentActivity() {
@@ -65,7 +66,6 @@ fun AiraScreen() {
     val scope = rememberCoroutineScope()
 
     var statusText by remember { mutableStateOf("మాట్లాడటానికి Speak బటన్ నొక్కండి") }
-    var heardText by remember { mutableStateOf("") }
     var isListening by remember { mutableStateOf(false) }
     var isThinkingAi by remember { mutableStateOf(false) }
 
@@ -74,8 +74,16 @@ fun AiraScreen() {
     var showOnlineAiConsent by remember { mutableStateOf(false) }
     var showMicConsent by remember { mutableStateOf(false) }
     var showFeedbackDialog by remember { mutableStateOf(false) }
+    var showHistoryDialog by remember { mutableStateOf(false) }
     var feedbackInput by remember { mutableStateOf("") }
 
+    // ChatGPT/Gemini style chat bubbles
+    val chatMessages = remember { mutableStateListOf<ChatTurn>() }
+
+    // Safety alerts (Scam / OTP / Bank Debit)
+    var activeAlert by remember { mutableStateOf<AiraAlert?>(null) }
+
+    // Confirmation + 3s Cancel countdown
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
     var pendingPrompt by remember { mutableStateOf("") }
     var countdownSeconds by remember { mutableIntStateOf(0) }
@@ -102,10 +110,21 @@ fun AiraScreen() {
         engine
     }
 
-    fun speak(text: String) {
+    fun speak(text: String, addToChat: Boolean = false) {
         statusText = text
+        if (addToChat) {
+            chatMessages.add(ChatTurn(isUser = false, text = text))
+            if (chatMessages.size > 12) chatMessages.removeAt(0)
+        }
         if (ttsReady) {
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
+        }
+    }
+
+    // Listen for live Scam / OTP / Bank Debit alerts from NotificationListener
+    LaunchedEffect(Unit) {
+        AiraSafety.alerts.collect { alert ->
+            activeAlert = alert
         }
     }
 
@@ -129,11 +148,8 @@ fun AiraScreen() {
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            statusText = "మైక్ అనుమతి వచ్చింది. ఇప్పుడు Speak నొక్కండి."
-        } else {
-            speak("మైక్ అనుమతి లేకపోతే నేను వినలేను.")
-        }
+        if (granted) statusText = "మైక్ అనుమతి వచ్చింది. ఇప్పుడు Speak నొక్కండి."
+        else speak("మైక్ అనుమతి లేకపోతే నేను వినలేను.")
     }
 
     val contactsPermissionLauncher = rememberLauncherForActivityResult(
@@ -148,7 +164,8 @@ fun AiraScreen() {
     ) { }
 
     fun handleCommand(rawText: String) {
-        heardText = rawText
+        chatMessages.add(ChatTurn(isUser = true, text = rawText))
+        if (chatMessages.size > 12) chatMessages.removeAt(0)
         pendingAction = null
         isCountingDown = false
         disambiguationContacts = emptyList()
@@ -161,11 +178,15 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.HealthMoneyGuard -> {
-                speak("ఆరోగ్యం లేదా డబ్బు విషయాల్లో నేను సలహా ఇవ్వలేను. దయచేసి డాక్టర్ లేదా కుటుంబ సభ్యులను అడగండి.")
+                speak(
+                    "ఆరోగ్యం లేదా డబ్బు విషయాల్లో నేను సలహా ఇవ్వలేను. దయచేసి డాక్టర్ లేదా కుటుంబ సభ్యులను అడగండి.",
+                    addToChat = true
+                )
             }
 
             is VoiceCommand.Torch -> {
                 toggleTorch(context, cmd.turnOn, ::speak)
+                AiraSafety.logActivity(if (cmd.turnOn) "టార్చ్ ఆన్ చేశాను" else "టార్చ్ ఆఫ్ చేశాను")
             }
 
             is VoiceCommand.Alarm -> {
@@ -175,6 +196,10 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.ReadMessages -> {
+                if (AiraSafety.isPhoneLocked(context)) {
+                    speak("ఫోన్ లాక్‌లో ఉంది. అన్‌లాక్ చేశాక మెసేజ్‌లు చదువుతాను.")
+                    return
+                }
                 val enabledListeners = Settings.Secure.getString(
                     context.contentResolver,
                     "enabled_notification_listeners"
@@ -185,14 +210,19 @@ fun AiraScreen() {
                 } else {
                     val msgs = MessageNotificationService.getRecentMessages()
                     if (msgs.isEmpty()) {
-                        speak("కొత్త మెసేజ్‌లు ఏమీ లేవు.")
+                        speak("కొత్త మెసేజ్‌లు ఏమీ లేవు.", addToChat = true)
                     } else {
-                        speak(msgs.joinToString(". "))
+                        AiraSafety.logActivity("కొత్త మెసేజ్‌లు చదివాను")
+                        speak(msgs.joinToString(". "), addToChat = true)
                     }
                 }
             }
 
             is VoiceCommand.Call -> {
+                if (AiraSafety.isPhoneLocked(context)) {
+                    speak("ఫోన్ లాక్‌లో ఉంది. అన్‌లాక్ చేశాక కాల్ చేస్తాను.")
+                    return
+                }
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
                     != PackageManager.PERMISSION_GRANTED
                 ) {
@@ -223,6 +253,10 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.WhatsApp -> {
+                if (AiraSafety.isPhoneLocked(context)) {
+                    speak("ఫోన్ లాక్‌లో ఉంది. అన్‌లాక్ చేశాక మెసేజ్ పంపుతాను.")
+                    return
+                }
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
                     != PackageManager.PERMISSION_GRANTED
                 ) {
@@ -257,6 +291,7 @@ fun AiraScreen() {
                     }
                     try {
                         context.startActivity(intent)
+                        AiraSafety.logActivity("పాట పెట్టాను: ${cmd.query}")
                         speak("${cmd.query} పెడుతున్నాను.")
                     } catch (e: Exception) {
                         speak("యూట్యూబ్ యాప్ ఓపెన్ కాలేదు.")
@@ -270,16 +305,22 @@ fun AiraScreen() {
 
             is VoiceCommand.Unknown -> {
                 if (!onlineAiEnabled) {
-                    speak("ఇది ఫోన్ కమాండ్ కాదు. సాధారణ ప్రశ్నలు అడగాలంటే పైన Online AI ఆన్ చేయండి.")
+                    speak(
+                        "ఇది ఫోన్ కమాండ్ కాదు. సాధారణ ప్రశ్నలు అడగాలంటే పైన Online AI ఆన్ చేయండి.",
+                        addToChat = true
+                    )
                 } else {
                     isThinkingAi = true
                     statusText = "ఆలోచిస్తున్నాను..."
                     scope.launch {
-                        val result = AiChatHelper.askGemini(cmd.rawText)
+                        val result = AiChatHelper.askGemini(cmd.rawText, chatMessages.dropLast(1))
                         isThinkingAi = false
                         when (result) {
-                            is AiResult.Success -> speak(result.reply)
-                            is AiResult.Error -> speak(result.message)
+                            is AiResult.Success -> {
+                                AiraSafety.logActivity("AI ప్రశ్న: ${cmd.rawText.take(25)}")
+                                speak(result.reply, addToChat = true)
+                            }
+                            is AiResult.Error -> speak(result.message, addToChat = true)
                         }
                     }
                 }
@@ -343,31 +384,36 @@ fun AiraScreen() {
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(16.dp)
+            .padding(14.dp)
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Aira", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            TextButton(onClick = {
-                if (teluguVoices.isNotEmpty()) {
-                    voiceIndex = (voiceIndex + 1) % teluguVoices.size
-                    tts.voice = teluguVoices[voiceIndex]
-                    speak("కొత్త వాయిస్ సెట్ అయింది.")
-                } else {
-                    speak("తెలుగు వాయిస్ ఒకటే ఉంది.")
+            Row {
+                TextButton(onClick = { showHistoryDialog = true }) {
+                    Text("📋 చరిత్ర", fontSize = 13.sp)
                 }
-            }) {
-                Text("🔊 Voice మార్చు")
+                TextButton(onClick = {
+                    if (teluguVoices.isNotEmpty()) {
+                        voiceIndex = (voiceIndex + 1) % teluguVoices.size
+                        tts.voice = teluguVoices[voiceIndex]
+                        speak("కొత్త వాయిస్ సెట్ అయింది.")
+                    } else {
+                        speak("తెలుగు వాయిస్ ఒకటే ఉంది.")
+                    }
+                }) {
+                    Text("🔊 Voice", fontSize = 13.sp)
+                }
             }
         }
 
-        Spacer(Modifier.height(6.dp))
-
+        // Controls Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
@@ -376,50 +422,77 @@ fun AiraScreen() {
                 safeModeEnabled = !safeModeEnabled
                 speak(if (safeModeEnabled) "సేఫ్ మోడ్ ఆన్ అయింది." else "సేఫ్ మోడ్ ఆఫ్ అయింది.")
             }) {
-                Text(if (safeModeEnabled) "👶 Safe: ON" else "👶 Safe: OFF", fontSize = 13.sp)
+                Text(if (safeModeEnabled) "👶 Safe: ON" else "👶 Safe: OFF", fontSize = 12.sp)
             }
 
             TextButton(onClick = {
-                if (!onlineAiEnabled) {
-                    showOnlineAiConsent = true
-                } else {
+                if (!onlineAiEnabled) showOnlineAiConsent = true
+                else {
                     onlineAiEnabled = false
                     speak("ఆన్‌లైన్ ఏఐ ఆఫ్ అయింది.")
                 }
             }) {
-                Text(
-                    if (onlineAiEnabled) "🤖 Online AI: ON" else "🤖 Online AI: OFF",
-                    fontSize = 13.sp
-                )
+                Text(if (onlineAiEnabled) "🤖 AI: ON" else "🤖 AI: OFF", fontSize = 12.sp)
             }
 
             TextButton(onClick = { showFeedbackDialog = true }) {
-                Text("💬 సమస్య", fontSize = 13.sp)
+                Text("💬 సమస్య", fontSize = 12.sp)
             }
         }
 
-        Spacer(Modifier.height(20.dp))
-
-        if (heardText.isNotEmpty()) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = heardText,
-                    modifier = Modifier.padding(16.dp),
-                    fontSize = 17.sp,
-                    textAlign = TextAlign.Center
-                )
+        // Urgent Safety Alert Card (Scam / OTP / Bank Debit)
+        val alert = activeAlert
+        if (alert != null) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    when (alert) {
+                        is AiraAlert.ScamWarning -> {
+                            Text("🚨 మోసం మెసేజ్ హెచ్చరిక!", fontWeight = FontWeight.Bold)
+                            Text("${alert.sender} నుండి అనుమానాస్పద లింక్/మెసేజ్ వచ్చింది. లింక్ ఓపెన్ చేయకండి.")
+                            Spacer(Modifier.height(6.dp))
+                            TextButton(onClick = { activeAlert = null }) { Text("సరే, తీసివేయి") }
+                        }
+                        is AiraAlert.OtpCallWarning -> {
+                            Text("🔐 ఓటీపీ రక్షణ హెచ్చరిక!", fontWeight = FontWeight.Bold)
+                            Text("కాల్ మధ్యలో ఓటీపీ వచ్చింది! ఎవ్వరికీ చెప్పకండి, బ్యాంకు ఎన్నడూ అడగదు.")
+                            Spacer(Modifier.height(6.dp))
+                            TextButton(onClick = { activeAlert = null }) { Text("సరే, అర్థమైంది") }
+                        }
+                        is AiraAlert.DebitAlert -> {
+                            Text("💸 డబ్బు అలర్ట్: ${alert.amountText}", fontWeight = FontWeight.Bold)
+                            Text("మీ అకౌంట్ నుండి ${alert.amountText} కట్ అయ్యాయి. మీరే చేశారా?")
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { activeAlert = null }) {
+                                    Text("నేనే చేశాను")
+                                }
+                                Button(onClick = {
+                                    activeAlert = null
+                                    pendingAction = PendingAction.CallCyberCrime1930
+                                    pendingPrompt = "సైబర్ క్రైమ్ హెల్ప్‌లైన్ 1930 కి కాల్ చేయాలా?"
+                                    speak(pendingPrompt)
+                                }) {
+                                    Text("నేను చేయలేదు (1930)")
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            Spacer(Modifier.height(14.dp))
         }
 
+        // Confirmation card with 3s Cancel countdown
         if (pendingAction != null) {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(pendingPrompt, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     if (isCountingDown) {
                         Text(
                             "$countdownSeconds సెకన్లలో జరుగుతుంది...",
@@ -432,32 +505,26 @@ fun AiraScreen() {
                             pendingAction = null
                             countdownSeconds = 0
                             speak("రద్దు చేశాను.")
-                        }) {
-                            Text("Cancel (రద్దు)")
-                        }
+                        }) { Text("Cancel (రద్దు)") }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             OutlinedButton(onClick = {
                                 pendingAction = null
                                 speak("సరే, వద్దు.")
-                            }) {
-                                Text("Vaddu")
-                            }
-                            Button(onClick = { isCountingDown = true }) {
-                                Text("Sare")
-                            }
+                            }) { Text("Vaddu") }
+                            Button(onClick = { isCountingDown = true }) { Text("Sare") }
                         }
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
         }
 
+        // Disambiguation
         if (disambiguationContacts.isNotEmpty()) {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Text("ఎవరికి కాల్/మెసేజ్ చేయాలి?", fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                     disambiguationContacts.forEach { contact ->
                         val last4 = contact.phone.filter { it.isDigit() }.takeLast(4)
                         OutlinedButton(
@@ -474,25 +541,56 @@ fun AiraScreen() {
                                 speak(pendingPrompt)
                             },
                             modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("${contact.name} (****$last4)")
-                        }
+                        ) { Text("${contact.name} (****$last4)") }
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
+        }
+
+        // ChatGPT/Gemini style Chat Bubbles
+        if (chatMessages.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = { chatMessages.clear() }) {
+                    Text("🗑️ Clear Chat", fontSize = 12.sp)
+                }
+            }
+            chatMessages.forEach { msg ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
+                ) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (msg.isUser)
+                                MaterialTheme.colorScheme.primaryContainer
+                            else
+                                MaterialTheme.colorScheme.surfaceVariant
+                        ),
+                        modifier = Modifier.widthIn(max = 290.dp)
+                    ) {
+                        Text(
+                            text = msg.text,
+                            modifier = Modifier.padding(12.dp),
+                            fontSize = 15.sp
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(Modifier.height(16.dp))
 
         Text(
             text = statusText,
-            fontSize = 15.sp,
+            fontSize = 14.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(horizontal = 8.dp)
         )
 
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(16.dp))
 
         Row(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -502,7 +600,7 @@ fun AiraScreen() {
                 onClick = { startListening() },
                 enabled = !isListening && !isThinkingAi,
                 shape = CircleShape,
-                modifier = Modifier.size(110.dp)
+                modifier = Modifier.size(105.dp)
             ) {
                 Text(
                     text = if (isListening) "Listening..." else "🎤\nSpeak",
@@ -513,9 +611,7 @@ fun AiraScreen() {
             OutlinedButton(onClick = {
                 if (ttsReady) tts.stop()
                 statusText = "ఆపాను."
-            }) {
-                Text("⏹️ ఆపు")
-            }
+            }) { Text("⏹️ ఆపు") }
         }
     }
 
@@ -559,6 +655,33 @@ fun AiraScreen() {
         )
     }
 
+    if (showHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showHistoryDialog = false },
+            title = { Text("ఈ రోజు Aira చేసినవి") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    if (AiraSafety.activityHistory.isEmpty()) {
+                        Text("ఇంకా ఏమీ చేయలేదు.")
+                    } else {
+                        AiraSafety.activityHistory.forEach { item ->
+                            Text("• $item", fontSize = 14.sp, modifier = Modifier.padding(vertical = 3.dp))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    AiraSafety.clearHistory()
+                    showHistoryDialog = false
+                }) { Text("🗑️ Clear History") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showHistoryDialog = false }) { Text("మూయి") }
+            }
+        )
+    }
+
     if (showFeedbackDialog) {
         AlertDialog(
             onDismissRequest = { showFeedbackDialog = false },
@@ -595,25 +718,25 @@ fun AiraScreen() {
 private fun executePendingAction(
     context: Context,
     action: PendingAction,
-    speak: (String) -> Unit
+    speak: (String, Boolean) -> Unit
 ) {
     when (action) {
         is PendingAction.MakeCall -> {
             val uri = Uri.fromParts("tel", action.contact.phone, null)
             val hasPerm = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.CALL_PHONE
+                context, Manifest.permission.CALL_PHONE
             ) == PackageManager.PERMISSION_GRANTED
-            val intent = Intent(if (hasPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri)
-            context.startActivity(intent)
-            speak("${action.contact.name} కి కాల్ చేస్తున్నాను.")
+            context.startActivity(Intent(if (hasPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri))
+            AiraSafety.logActivity("${action.contact.name} కి కాల్ చేశాను")
+            speak("${action.contact.name} కి కాల్ చేస్తున్నాను.", false)
         }
         is PendingAction.SendWhatsApp -> {
             val digits = action.contact.phone.filter { it.isDigit() }
             val formatted = if (digits.length == 10) "91$digits" else digits
             val url = "https://wa.me/$formatted?text=${Uri.encode(action.message)}"
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            speak("వాట్సాప్ ఓపెన్ చేస్తున్నాను. Send నొక్కండి.")
+            AiraSafety.logActivity("${action.contact.name} కి వాట్సాప్ ఓపెన్ చేశాను")
+            speak("వాట్సాప్ ఓపెన్ చేస్తున్నాను. Send నొక్కండి.", false)
         }
         is PendingAction.SetAlarm -> {
             val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
@@ -622,17 +745,23 @@ private fun executePendingAction(
                 putExtra(AlarmClock.EXTRA_SKIP_UI, false)
             }
             context.startActivity(intent)
-            speak("అలారం సెట్ చేస్తున్నాను.")
+            AiraSafety.logActivity("${action.hour}:${action.minute} కి అలారం పెట్టాను")
+            speak("అలారం సెట్ చేస్తున్నాను.", false)
         }
         is PendingAction.CallEmergency112 -> {
             val uri = Uri.fromParts("tel", "112", null)
             val hasPerm = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.CALL_PHONE
+                context, Manifest.permission.CALL_PHONE
             ) == PackageManager.PERMISSION_GRANTED
-            val intent = Intent(if (hasPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri)
-            context.startActivity(intent)
-            speak("112 కి కాల్ చేస్తున్నాను.")
+            context.startActivity(Intent(if (hasPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri))
+            AiraSafety.logActivity("112 ఎమర్జెన్సీ కాల్ చేశాను")
+            speak("112 కి కాల్ చేస్తున్నాను.", false)
+        }
+        is PendingAction.CallCyberCrime1930 -> {
+            val uri = Uri.fromParts("tel", "1930", null)
+            context.startActivity(Intent(Intent.ACTION_DIAL, uri))
+            AiraSafety.logActivity("1930 సైబర్ క్రైమ్ హెల్ప్‌లైన్ ఓపెన్ చేశాను")
+            speak("1930 సైబర్ క్రైమ్ నంబర్ ఓపెన్ చేస్తున్నాను.", false)
         }
     }
 }
@@ -671,6 +800,7 @@ private fun openAppSafely(
         val launch = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
         if (launch != null) {
             context.startActivity(launch)
+            AiraSafety.logActivity("${match.loadLabel(pm)} ఓపెన్ చేశాను")
             speak("${match.loadLabel(pm)} ఓపెన్ చేస్తున్నాను.")
             return
         }
