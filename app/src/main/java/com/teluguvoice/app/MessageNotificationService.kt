@@ -35,6 +35,7 @@ class MessageNotificationService : NotificationListenerService() {
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var lastCallAnnounceTime = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -67,21 +68,39 @@ class MessageNotificationService : NotificationListenerService() {
         val pkg = sbn.packageName ?: return
         if (pkg == packageName) return
 
-        val allowedApps = setOf(
+        val extras = sbn.notification?.extras ?: return
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+
+        // 4. Incoming Call Announce (Dialer apps)
+        val dialerApps = setOf(
+            "com.google.android.dialer",
+            "com.android.incallui",
+            "com.samsung.android.incallui",
+            "com.android.dialer"
+        )
+        if (pkg in dialerApps) {
+            val now = System.currentTimeMillis()
+            if (now - lastCallAnnounceTime > 8000L) {
+                val callAnnouncement = AiraSafety.buildIncomingCallAnnouncement(title, text)
+                if (callAnnouncement != null && ttsReady) {
+                    lastCallAnnounceTime = now
+                    tts?.speak(callAnnouncement, TextToSpeech.QUEUE_FLUSH, null, "aira_call")
+                }
+            }
+            return
+        }
+
+        val allowedMessageApps = setOf(
             "com.whatsapp",
             "com.whatsapp.w4b",
             "com.google.android.apps.messaging",
             "com.android.mms",
             "com.samsung.android.messaging"
         )
-        if (pkg !in allowedApps) return
+        if (pkg !in allowedMessageApps || text.isEmpty()) return
 
-        val extras = sbn.notification?.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
-        if (text.isEmpty()) return
-
-        // Safety check 1, 2, 3 (OTP during call, Scam, Bank Debit)
+        // 1, 2, 3. Scam / OTP-on-call / Bank Debit check
         val urgentWarning = AiraSafety.inspectNotification(this, title, text)
         if (urgentWarning != null) {
             showUrgentSafetyNotification(urgentWarning)
@@ -91,7 +110,6 @@ class MessageNotificationService : NotificationListenerService() {
             return
         }
 
-        // Do not store sensitive financial/OTP messages
         val combinedLower = "$title $text".lowercase()
         if (sensitiveKeywords.any { combinedLower.contains(it) }) {
             return
@@ -151,7 +169,7 @@ class MessageNotificationService : NotificationListenerService() {
         }
         val notif = builder
             .setContentTitle("Aira ఆన్ లో ఉంది")
-            .setContentText("స్కామ్ & మెసేజ్ రక్షణ సిద్ధంగా ఉంది (ఫోన్ లోనే సురక్షితం)")
+            .setContentText("స్కామ్, కాల్ & మెసేజ్ రక్షణ సిద్ధంగా ఉంది (ఫోన్ లోనే సురక్షితం)")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .build()
