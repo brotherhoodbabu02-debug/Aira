@@ -1,6 +1,10 @@
 package com.teluguvoice.app
 
 import android.accessibilityservice.AccessibilityService
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -11,16 +15,39 @@ object WhatsAppPendingState {
 
 class WhatsAppAccessibilityService : AccessibilityService() {
 
+    private val channelId = "telugu_voice_a11y"
+    private val notifId = 1002
+
     private val blockedBankingKeywords = listOf(
         "phonepe", "gpay", "paytm", "bhim", "upi", "bank", "hdfc",
         "icici", "sbi", "axis", "kotak", "yono", "password", "pin"
     )
 
+    override fun onServiceConnected() {
+        super.onServiceConnected()
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                channelId,
+                "Telugu Voice Helper Active",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            nm.createNotificationChannel(channel)
+            val notif = Notification.Builder(this, channelId)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("Telugu Voice Helper Active")
+                .setContentText("Accessibility is ON (banking & password screens blocked)")
+                .setOngoing(true)
+                .build()
+            nm.notify(notifId, notif)
+        } catch (_: Exception) {
+        }
+    }
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val pkg = event.packageName?.toString()?.lowercase() ?: return
 
-        // Safety Rule 5: Stop immediately on any banking or password screen
         if (blockedBankingKeywords.any { pkg.contains(it) }) {
             return
         }
@@ -33,7 +60,6 @@ class WhatsAppAccessibilityService : AccessibilityService() {
         if (!WhatsAppPendingState.waitingForSend) return
         if (pkg != "com.whatsapp" && pkg != "com.whatsapp.w4b") return
 
-        // Focus the WhatsApp Send button if visible (user still presses the final button - Safety Rule 1)
         val sendNodes = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/send")
         if (!sendNodes.isNullOrEmpty()) {
             sendNodes[0].performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
@@ -52,5 +78,11 @@ class WhatsAppAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         WhatsAppPendingState.waitingForSend = false
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(notifId)
     }
 }
