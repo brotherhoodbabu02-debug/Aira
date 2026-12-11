@@ -19,63 +19,71 @@ data class ChatTurn(val isUser: Boolean, val text: String)
 object AiChatHelper {
     private const val WORKER_URL = "https://telugu-voice-ai.brotherhoodbabu02.workers.dev"
 
-    suspend fun askGemini(question: String, recentTurns: List<ChatTurn> = emptyList()): AiResult =
-        withContext(Dispatchers.IO) {
-            var conn: HttpURLConnection? = null
-            try {
-                val contextPrompt = if (recentTurns.isNotEmpty()) {
-                    val lastFew = recentTurns.takeLast(4).joinToString("\n") {
-                        if (it.isUser) "User: ${it.text}" else "Aira: ${it.text}"
-                    }
-                    "Previous conversation:\n$lastFew\n\nCurrent question: $question"
-                } else {
-                    question
-                }
-
-                val url = URL(WORKER_URL)
-                conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 20000
-                    readTimeout = 20000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-                }
-
-                val bodyJson = JSONObject().apply {
-                    put("question", contextPrompt.take(400))
-                }.toString()
-
-                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                    writer.write(bodyJson)
-                    writer.flush()
-                }
-
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val responseText = if (stream != null) {
-                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
-                } else {
-                    ""
-                }
-
-                if (code in 200..299) {
-                    val json = JSONObject(responseText)
-                    val reply = json.optString("reply", "").trim()
-                    if (reply.isNotEmpty()) {
-                        return@withContext AiResult.Success(reply)
-                    }
-                    return@withContext AiResult.Error("నాకు దీని గురించి ఖచ్చితంగా తెలియదు.")
-                }
-
-                if (code == 429) {
-                    return@withContext AiResult.Error("ప్రస్తుతం ఎక్కువ ప్రశ్నలు వచ్చాయి. కొంచెం సేపు ఆగి మళ్ళీ అడగండి.")
-                }
-
-                return@withContext AiResult.Error("సమాధానం రాలేదు (Code $code).")
-            } catch (e: Exception) {
-                return@withContext AiResult.Error("నెట్‌వర్క్ సమస్య (${e.javaClass.simpleName}: ${e.message})")
-            } finally {
-                conn?.disconnect()
+    suspend fun askGemini(
+        question: String,
+        recentTurns: List<ChatTurn> = emptyList(),
+        kidsMode: Boolean = false,
+        mood: UserMood = UserMood.CALM
+    ): AiResult = withContext(Dispatchers.IO) {
+        var conn: HttpURLConnection? = null
+        try {
+            val tags = buildString {
+                if (kidsMode) append("[KIDS_MODE] ")
+                append("[MOOD: ${mood.name}] ")
             }
+            val contextPrompt = if (recentTurns.isNotEmpty()) {
+                val lastFew = recentTurns.takeLast(4).joinToString("\n") {
+                    if (it.isUser) "User: ${it.text}" else "Aira: ${it.text}"
+                }
+                "${tags}Previous conversation:\n$lastFew\n\nCurrent question: $question"
+            } else {
+                "$tags$question"
+            }
+
+            val url = URL(WORKER_URL)
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 20000
+                readTimeout = 20000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            }
+
+            val bodyJson = JSONObject().apply {
+                put("question", contextPrompt.take(480))
+            }.toString()
+
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(bodyJson)
+                writer.flush()
+            }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val responseText = if (stream != null) {
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+            } else {
+                ""
+            }
+
+            if (code in 200..299) {
+                val json = JSONObject(responseText)
+                val reply = json.optString("reply", "").trim()
+                if (reply.isNotEmpty()) {
+                    return@withContext AiResult.Success(reply)
+                }
+                return@withContext AiResult.Error("నాకు తెలియదు.")
+            }
+
+            if (code == 429) {
+                return@withContext AiResult.Error("ప్రస్తుతం ఎక్కువ ప్రశ్నలు వచ్చాయి. కొంచెం సేపు ఆగి మళ్ళీ అడగండి.")
+            }
+
+            return@withContext AiResult.Error("సమాధానం రాలేదు (Code $code).")
+        } catch (e: Exception) {
+            return@withContext AiResult.Error("నెట్‌వర్క్ సమస్య (${e.javaClass.simpleName}: ${e.message})")
+        } finally {
+            conn?.disconnect()
         }
+    }
 }
