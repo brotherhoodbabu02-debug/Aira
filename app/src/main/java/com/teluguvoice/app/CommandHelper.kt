@@ -11,6 +11,7 @@ import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
@@ -49,13 +50,19 @@ sealed class PendingAction(val confirmSpeech: String, val confirmDisplay: String
         confirmSpeech = "కొత్త మెసేజ్‌లు చదవమంటారా, సరేనా?",
         confirmDisplay = "Kotha messages chaduvutunna, sare na?"
     )
+
+    class SendWhatsApp(val contact: ContactMatch, val messageText: String) : PendingAction(
+        confirmSpeech = "${contact.name} కి వాట్సాప్ లో $messageText అని మెసేజ్ పంపుతున్నా, సరేనా?",
+        confirmDisplay = "${contact.name} ki WhatsApp lo '$messageText' ani pampala?"
+    )
 }
 
 sealed class CommandResult {
     data class ConfirmAction(val action: PendingAction) : CommandResult()
-    data class NeedContactsPermission(val queryName: String) : CommandResult()
+    data class NeedContactsPermission(val queryName: String, val pendingWhatsAppMsg: String? = null) : CommandResult()
     object NeedNotificationPermission : CommandResult()
-    data class MultipleContacts(val matches: List<ContactMatch>) : CommandResult()
+    object NeedAccessibilityPermission : CommandResult()
+    data class MultipleContacts(val matches: List<ContactMatch>, val pendingWhatsAppMsg: String? = null) : CommandResult()
     data class Error(val message: String, val speakText: String) : CommandResult()
 }
 
@@ -65,9 +72,17 @@ object CommandHelper {
         return NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
     }
 
+    fun hasAccessibilityPermission(context: Context): Boolean {
+        val enabled = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        return enabled.contains(context.packageName)
+    }
+
     fun isConfirmationYes(text: String): Boolean {
         val lower = text.lowercase()
-        val yesWords = listOf("సరే", "అవును", "ఓకే", "చెయ్యి", "చేయి", "పెట్టు", "చదువు", "sare", "avunu", "yes", "ok", "okay", "cheyi", "cheyyi")
+        val yesWords = listOf("సరే", "అవును", "ఓకే", "చెయ్యి", "చేయి", "పెట్టు", "చదువు", "పంపు", "sare", "avunu", "yes", "ok", "okay", "cheyi", "cheyyi")
         return yesWords.any { lower.contains(it) }
     }
 
@@ -109,12 +124,19 @@ object CommandHelper {
             return parseAlarmCommand(lower)
         }
 
-        // 3. Open an App (check BEFORE Call & ReadMessages)
+        // 3. Send WhatsApp Message (check BEFORE Open App & ReadMessages)
+        if (containsAny(lower, listOf("whatsapp", "వాట్సాప్")) &&
+            containsAny(lower, listOf("send", "pampu", "పంపు", "పెట్టు", "చెప్పు", "cheppu", "message", "మెసేజ్"))
+        ) {
+            return handleWhatsAppCommand(context, text, hasContactsPermission)
+        }
+
+        // 4. Open an App
         if (containsAny(lower, listOf("open", "ఓపెన్", "తెరువు", "start"))) {
             return findAppToOpen(context, lower)
         }
 
-        // 4. Read New Messages
+        // 5. Read New Messages
         if (containsAny(lower, listOf("message", "messages", "sms", "మెసేజ్", "మెసేజెస్", "సందేశం", "చదువు", "read"))) {
             if (!hasNotificationPermission(context)) {
                 return CommandResult.NeedNotificationPermission
@@ -122,13 +144,13 @@ object CommandHelper {
             return CommandResult.ConfirmAction(PendingAction.ReadMessages)
         }
 
-        // 5. Play a Song
+        // 6. Play a Song
         if (containsAny(lower, listOf("song", "music", "paata", "పాట", "పాటలు", "మ్యూజిక్", "play"))) {
             val songQuery = extractSongQuery(text)
             return CommandResult.ConfirmAction(PendingAction.PlaySong(songQuery))
         }
 
-        // 6. Call a Contact
+        // 7. Call a Contact
         if (containsAny(lower, listOf("call", "కాల్", "ఫోన్", "phone"))) {
             val nameQuery = extractNameForCall(text)
             if (nameQuery.isBlank()) {
@@ -144,9 +166,62 @@ object CommandHelper {
         }
 
         return CommandResult.Error(
-            "Ee command naaku ardham kaledu. Torch, Alarm, Call, Open App, Message, leda Song ani cheppandi.",
+            "Ee command naaku ardham kaledu. Torch, Alarm, Call, Open App, Message, WhatsApp, leda Song ani cheppandi.",
             "ఈ కమాండ్ నాకు అర్థం కాలేదు. మళ్ళీ చెప్పండి."
         )
+    }
+
+    private fun handleWhatsAppCommand(context: Context, text: String, hasContactsPermission: Boolean): CommandResult {
+        val (nameQuery, msgBody) = parseWhatsAppParts(text)
+        if (nameQuery.isBlank()) {
+            return CommandResult.Error(
+                "Evariki WhatsApp cheyalo peru cheppandi (udaharana: Amma ki WhatsApp pampu Hi ani).",
+                "ఎవరికి వాట్సాప్ చేయాలో పేరు చెప్పండి."
+            )
+        }
+        if (msgBody.isBlank()) {
+            return CommandResult.Error(
+                "Em message pampalo cheppandi (udaharana: Amma ki WhatsApp pampu Hi ani).",
+                "ఏం మెసేజ్ పంపాలో చెప్పండి."
+            )
+        }
+        if (!hasContactsPermission) {
+            return CommandResult.NeedContactsPermission(nameQuery, msgBody)
+        }
+        return searchContactForCall(context, nameQuery, pendingWhatsAppMsg = msgBody)
+    }
+
+    private fun parseWhatsAppParts(text: String): Pair<String, String> {
+        val splitKeywords = listOf("పంపు", "పెట్టు", "చెప్పు", "pampu", "send", "cheppu", "message", "మెసేజ్")
+        var splitIndex = -1
+        var matchedWordLen = 0
+        val lower = text.lowercase()
+
+        for (kw in splitKeywords) {
+            val idx = lower.indexOf(kw)
+            if (idx != -1 && (splitIndex == -1 || idx > splitIndex)) {
+                splitIndex = idx
+                matchedWordLen = kw.length
+            }
+        }
+
+        if (splitIndex == -1) {
+            return Pair("", "")
+        }
+
+        val beforePart = text.substring(0, splitIndex)
+            .replace(Regex("(?i)whatsapp|వాట్సాప్"), " ")
+            .trim()
+        val nameQuery = extractNameForCall(beforePart)
+
+        var msgBody = text.substring(splitIndex + matchedWordLen).trim()
+        msgBody = msgBody
+            .replace(Regex("(?i)\\b(ani|message|pampu|send)\\b"), " ")
+            .replace("అని", " ")
+            .replace("మెసేజ్", " ")
+            .trim()
+
+        return Pair(nameQuery, msgBody)
     }
 
     fun executeAction(context: Context, action: PendingAction): Pair<String, String> {
@@ -157,6 +232,27 @@ object CommandHelper {
             is PendingAction.PlaySong -> startSong(context, action.query)
             is PendingAction.Call -> makeCall(context, action.contact)
             is PendingAction.ReadMessages -> readIncomingMessages()
+            is PendingAction.SendWhatsApp -> openWhatsAppChat(context, action.contact, action.messageText)
+        }
+    }
+
+    private fun openWhatsAppChat(context: Context, contact: ContactMatch, messageText: String): Pair<String, String> {
+        var digits = contact.phoneNumber.replace(Regex("[^0-9]"), "")
+        if (digits.length == 10) {
+            digits = "91$digits"
+        }
+        return try {
+            WhatsAppPendingState.waitingForSend = true
+            val url = "https://wa.me/$digits?text=${Uri.encode(messageText)}"
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            context.startActivity(intent)
+            Pair(
+                "${contact.name} WhatsApp chat open chesanu. Final Send button nokkandi!",
+                "మెసేజ్ టైప్ చేశాను, ఇప్పుడు సెండ్ బటన్ నొక్కండి."
+            )
+        } catch (e: Exception) {
+            WhatsAppPendingState.waitingForSend = false
+            Pair("WhatsApp open cheyadam kudaraledu.", "వాట్సాప్ ఓపెన్ చేయడం కుదరలేదు.")
         }
     }
 
@@ -402,7 +498,11 @@ object CommandHelper {
         return bestScore
     }
 
-    fun searchContactForCall(context: Context, queryName: String): CommandResult {
+    fun searchContactForCall(
+        context: Context,
+        queryName: String,
+        pendingWhatsAppMsg: String? = null
+    ): CommandResult {
         val allContacts = mutableListOf<ContactMatch>()
         val seenNumbers = mutableSetOf<String>()
 
@@ -450,8 +550,14 @@ object CommandHelper {
         }
 
         return when {
-            finalMatches.size == 1 -> CommandResult.ConfirmAction(PendingAction.Call(finalMatches[0]))
-            else -> CommandResult.MultipleContacts(finalMatches.take(5))
+            finalMatches.size == 1 -> {
+                if (pendingWhatsAppMsg != null) {
+                    CommandResult.ConfirmAction(PendingAction.SendWhatsApp(finalMatches[0], pendingWhatsAppMsg))
+                } else {
+                    CommandResult.ConfirmAction(PendingAction.Call(finalMatches[0]))
+                }
+            }
+            else -> CommandResult.MultipleContacts(finalMatches.take(5), pendingWhatsAppMsg)
         }
     }
 
