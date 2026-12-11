@@ -17,6 +17,9 @@ sealed class AiraAlert {
 }
 
 object AiraSafety {
+    private const val PREFS_NAME = "aira_safety_prefs"
+    private const val KEY_SOS_NUMBERS = "sos_numbers"
+
     private val _alerts = MutableSharedFlow<AiraAlert>(extraBufferCapacity = 10)
     val alerts = _alerts.asSharedFlow()
 
@@ -34,6 +37,20 @@ object AiraSafety {
         activityHistory.clear()
     }
 
+    fun saveSosNumbers(context: Context, numbersCsv: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_SOS_NUMBERS, numbersCsv.trim()).apply()
+    }
+
+    fun getSosNumbers(context: Context): List<String> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_SOS_NUMBERS, "").orEmpty()
+        return raw.split(",")
+            .map { it.trim() }
+            .filter { it.length >= 6 }
+            .take(3)
+    }
+
     fun isPhoneLocked(context: Context): Boolean {
         val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         return km?.isKeyguardLocked == true
@@ -43,6 +60,25 @@ object AiraSafety {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val mode = am?.mode ?: AudioManager.MODE_NORMAL
         return mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION
+    }
+
+    fun buildIncomingCallAnnouncement(title: String, text: String): String? {
+        val combined = "$title $text".lowercase()
+        val isIncoming = combined.contains("incoming") ||
+            combined.contains("ringing") ||
+            combined.contains("కాల్ వస్తోంది") ||
+            title.isNotEmpty()
+        if (!isIncoming || title.isEmpty()) return null
+
+        val digitsCount = title.count { it.isDigit() }
+        val isUnknownNumber = digitsCount >= 7 || title.lowercase().contains("unknown")
+        return if (isUnknownNumber) {
+            logActivity("తెలియని నంబర్ కాల్ హెచ్చరిక")
+            "తెలియని నంబర్ నుండి కాల్ వస్తోంది, జాగ్రత్త."
+        } else {
+            logActivity("$title నుండి కాల్ వచ్చింది")
+            "$title నుండి కాల్ వస్తోంది."
+        }
     }
 
     private val scamKeywords = listOf(
@@ -64,7 +100,6 @@ object AiraSafety {
         val combined = "$title $text"
         val lower = combined.lowercase()
 
-        // 1. OTP Protection (never read OTP digits; warn if on call)
         if (otpKeywords.any { lower.contains(it) }) {
             if (isOnPhoneCall(context)) {
                 _alerts.tryEmit(AiraAlert.OtpCallWarning)
@@ -74,7 +109,6 @@ object AiraSafety {
             return null
         }
 
-        // 2. Scam Warning
         val hasUnknownLink = lower.contains("http://") || lower.contains("bit.ly") || lower.contains("tinyurl")
         if (scamKeywords.any { lower.contains(it) } || (hasUnknownLink && (lower.contains("bank") || lower.contains("update") || lower.contains("free")))) {
             val sender = title.ifEmpty { "తెలియని నంబర్" }
@@ -83,7 +117,6 @@ object AiraSafety {
             return "జాగ్రత్త! ఇది మోసం మెసేజ్ లాగా ఉంది. ఇందులో ఉన్న లింక్ ఓపెన్ చేయకండి."
         }
 
-        // 3. Bank Debit Alert
         if (debitKeywords.any { lower.contains(it) } && (lower.contains("debited") || lower.contains("spent") || lower.contains("withdrawn") || lower.contains("paid"))) {
             val amountMatch = Regex("(?:rs\\.?|inr|₹)\\s*([\\d,]+(?:\\.\\d{1,2})?)", RegexOption.IGNORE_CASE)
                 .find(combined)
