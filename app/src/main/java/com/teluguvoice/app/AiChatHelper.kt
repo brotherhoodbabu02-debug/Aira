@@ -23,8 +23,8 @@ object AiChatHelper {
             val url = URL(WORKER_URL)
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 12000
-                readTimeout = 15000
+                connectTimeout = 20000
+                readTimeout = 20000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             }
@@ -59,9 +59,9 @@ object AiChatHelper {
                 return@withContext AiResult.Error("ప్రస్తుతం ఎక్కువ ప్రశ్నలు వచ్చాయి. కొంచెం సేపు ఆగి మళ్ళీ అడగండి.")
             }
 
-            return@withContext AiResult.Error("ఇప్పుడు సమాధానం రాలేదు. మళ్ళీ ప్రయత్నించండి.")
+            return@withContext AiResult.Error("సమాధానం రాలేదు (Code $code).")
         } catch (e: Exception) {
-            return@withContext AiResult.Error("ఇంటర్నెట్ కనెక్షన్ సరిగ్గా లేదు. దయచేసి మళ్ళీ ప్రయత్నించండి.")
+            return@withContext AiResult.Error("నెట్‌వర్క్ సమస్య (${e.javaClass.simpleName}: ${e.message})")
         } finally {
             conn?.disconnect()
         }
