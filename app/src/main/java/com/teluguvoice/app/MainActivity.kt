@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
+import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.AlarmClock
 import android.provider.ContactsContract
@@ -15,6 +17,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
+import android.telephony.SmsManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -45,6 +48,7 @@ sealed class PendingAction {
     data class SetAlarm(val hour: Int, val minute: Int) : PendingAction()
     object CallEmergency112 : PendingAction()
     object CallCyberCrime1930 : PendingAction()
+    object TriggerFamilySos : PendingAction()
 }
 
 class MainActivity : ComponentActivity() {
@@ -75,15 +79,15 @@ fun AiraScreen() {
     var showMicConsent by remember { mutableStateOf(false) }
     var showFeedbackDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
+    var showSosSetupDialog by remember { mutableStateOf(false) }
     var feedbackInput by remember { mutableStateOf("") }
+    var sosNumbersInput by remember {
+        mutableStateOf(AiraSafety.getSosNumbers(context).joinToString(", "))
+    }
 
-    // ChatGPT/Gemini style chat bubbles
     val chatMessages = remember { mutableStateListOf<ChatTurn>() }
-
-    // Safety alerts (Scam / OTP / Bank Debit)
     var activeAlert by remember { mutableStateOf<AiraAlert?>(null) }
 
-    // Confirmation + 3s Cancel countdown
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
     var pendingPrompt by remember { mutableStateOf("") }
     var countdownSeconds by remember { mutableIntStateOf(0) }
@@ -121,7 +125,6 @@ fun AiraScreen() {
         }
     }
 
-    // Listen for live Scam / OTP / Bank Debit alerts from NotificationListener
     LaunchedEffect(Unit) {
         AiraSafety.alerts.collect { alert ->
             activeAlert = alert
@@ -163,6 +166,10 @@ fun AiraScreen() {
         ActivityResultContracts.RequestPermission()
     ) { }
 
+    val sosPermissionsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { }
+
     fun handleCommand(rawText: String) {
         chatMessages.add(ChatTurn(isUser = true, text = rawText))
         if (chatMessages.size > 12) chatMessages.removeAt(0)
@@ -171,6 +178,18 @@ fun AiraScreen() {
         disambiguationContacts = emptyList()
 
         when (val cmd = CommandHelper.parse(rawText)) {
+            is VoiceCommand.EmergencySos -> {
+                val sosList = AiraSafety.getSosNumbers(context)
+                if (sosList.isEmpty()) {
+                    pendingAction = PendingAction.CallEmergency112
+                    pendingPrompt = "ఫ్యామిలీ SOS నంబర్లు సెట్ చేయలేదు. 112 కి కాల్ చేయాలా?"
+                } else {
+                    pendingAction = PendingAction.TriggerFamilySos
+                    pendingPrompt = "మీ ఫ్యామిలీ (${sosList.size} మంది) కి లొకేషన్‌తో SOS SMS పంపి 112 కి కాల్ చేయాలా?"
+                }
+                speak(pendingPrompt)
+            }
+
             is VoiceCommand.Emergency112 -> {
                 pendingAction = PendingAction.CallEmergency112
                 pendingPrompt = "అత్యవసర సహాయం కోసం 112 కి కాల్ చేయాలా?"
@@ -185,7 +204,7 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.Torch -> {
-                toggleTorch(context, cmd.turnOn, ::speak)
+                toggleTorch(context, cmd.turnOn) { speak(it, false) }
                 AiraSafety.logActivity(if (cmd.turnOn) "టార్చ్ ఆన్ చేశాను" else "టార్చ్ ఆఫ్ చేశాను")
             }
 
@@ -300,7 +319,7 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.OpenApp -> {
-                openAppSafely(context, cmd.appQuery, safeModeEnabled, ::speak)
+                openAppSafely(context, cmd.appQuery, safeModeEnabled) { speak(it, false) }
             }
 
             is VoiceCommand.Unknown -> {
@@ -396,6 +415,9 @@ fun AiraScreen() {
         ) {
             Text("Aira", fontSize = 24.sp, fontWeight = FontWeight.Bold)
             Row {
+                TextButton(onClick = { showSosSetupDialog = true }) {
+                    Text("🆘 SOS", fontSize = 13.sp)
+                }
                 TextButton(onClick = { showHistoryDialog = true }) {
                     Text("📋 చరిత్ర", fontSize = 13.sp)
                 }
@@ -408,7 +430,7 @@ fun AiraScreen() {
                         speak("తెలుగు వాయిస్ ఒకటే ఉంది.")
                     }
                 }) {
-                    Text("🔊 Voice", fontSize = 13.sp)
+                    Text("🔊", fontSize = 14.sp)
                 }
             }
         }
@@ -655,6 +677,45 @@ fun AiraScreen() {
         )
     }
 
+    if (showSosSetupDialog) {
+        AlertDialog(
+            onDismissRequest = { showSosSetupDialog = false },
+            title = { Text("🆘 ఫ్యామిలీ SOS సెటప్") },
+            text = {
+                Column {
+                    Text(
+                        "ఆపదలో 'Help' అని 3 సార్లు అంటే, మీ లొకేషన్‌తో ఈ నంబర్లకు SMS వెళ్తుంది (కామాతో వేరు చేసి 2-3 నంబర్లు రాయండి):",
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = sosNumbersInput,
+                        onValueChange = { sosNumbersInput = it },
+                        label = { Text("ఉదా: 9876543210, 9123456789") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    AiraSafety.saveSosNumbers(context, sosNumbersInput)
+                    showSosSetupDialog = false
+                    sosPermissionsLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.ACCESS_FINE_LOCATION,
+                            Manifest.permission.SEND_SMS,
+                            Manifest.permission.CALL_PHONE
+                        )
+                    )
+                    speak("ఫ్యామిలీ SOS నంబర్లు సేవ్ అయ్యాయి.")
+                }) { Text("సేవ్ చేయి") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSosSetupDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     if (showHistoryDialog) {
         AlertDialog(
             onDismissRequest = { showHistoryDialog = false },
@@ -763,6 +824,65 @@ private fun executePendingAction(
             AiraSafety.logActivity("1930 సైబర్ క్రైమ్ హెల్ప్‌లైన్ ఓపెన్ చేశాను")
             speak("1930 సైబర్ క్రైమ్ నంబర్ ఓపెన్ చేస్తున్నాను.", false)
         }
+        is PendingAction.TriggerFamilySos -> {
+            val sosNumbers = AiraSafety.getSosNumbers(context)
+            val locText = getBestLocationLink(context)
+            val sosMessage = "SOS! నేను ఆపదలో ఉన్నాను, దయచేసి సహాయం చేయండి. నా లొకేషన్: $locText"
+
+            val hasSmsPerm = ContextCompat.checkSelfPermission(
+                context, Manifest.permission.SEND_SMS
+            ) == PackageManager.PERMISSION_GRANTED
+
+            if (hasSmsPerm && sosNumbers.isNotEmpty()) {
+                val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    context.getSystemService(SmsManager::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    SmsManager.getDefault()
+                }
+                sosNumbers.forEach { num ->
+                    try {
+                        smsManager?.sendTextMessage(num, null, sosMessage, null, null)
+                    } catch (_: Exception) { }
+                }
+                AiraSafety.logActivity("ఫ్యామిలీకి SOS SMS పంపాను")
+            } else if (sosNumbers.isNotEmpty()) {
+                val smsUri = Uri.parse("smsto:${sosNumbers.joinToString(",")}")
+                val smsIntent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
+                    putExtra("sms_body", sosMessage)
+                }
+                context.startActivity(smsIntent)
+                AiraSafety.logActivity("ఫ్యామిలీ SOS SMS ఓపెన్ చేశాను")
+            }
+
+            // Also dial 112
+            val uri = Uri.fromParts("tel", "112", null)
+            context.startActivity(Intent(Intent.ACTION_DIAL, uri))
+            speak("ఫ్యామిలీకి SOS మెసేజ్ పంపి 112 డయల్ చేస్తున్నాను.", false)
+        }
+    }
+}
+
+private fun getBestLocationLink(context: Context): String {
+    val hasLoc = ContextCompat.checkSelfPermission(
+        context, Manifest.permission.ACCESS_FINE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED || ContextCompat.checkSelfPermission(
+        context, Manifest.permission.ACCESS_COARSE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+    if (!hasLoc) return "లొకేషన్ అనుమతి లేదు"
+
+    return try {
+        val lm = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val gps = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+        val net = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+        val best = gps ?: net
+        if (best != null) {
+            "https://maps.google.com/?q=${best.latitude},${best.longitude}"
+        } else {
+            "లొకేషన్ అందుబాటులో లేదు"
+        }
+    } catch (_: Exception) {
+        "లొకేషన్ అందుబాటులో లేదు"
     }
 }
 
