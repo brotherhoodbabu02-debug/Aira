@@ -11,16 +11,20 @@ import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.MediaStore
-import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 data class ContactMatch(
     val name: String,
     val phoneNumber: String
-)
+) {
+    fun last4Digits(): String {
+        val digits = phoneNumber.replace(Regex("[^0-9]"), "")
+        return if (digits.length >= 4) digits.takeLast(4) else digits
+    }
+}
 
-sealed class PendingAction(val confirmSpeech: String, val confirmDisplay: String) {
+sealed class PendingAction(val confirmSpeech: String, val confirmDisplay: String, val needs3SecDelay: Boolean = false) {
     class Torch(val turnOn: Boolean) : PendingAction(
         confirmSpeech = if (turnOn) "టార్చ్ ఆన్ చేస్తున్నా, సరేనా?" else "టార్చ్ ఆఫ్ చేస్తున్నా, సరేనా?",
         confirmDisplay = if (turnOn) "Torch ON chestunna, sare na?" else "Torch OFF chestunna, sare na?"
@@ -42,8 +46,9 @@ sealed class PendingAction(val confirmSpeech: String, val confirmDisplay: String
     )
 
     class Call(val contact: ContactMatch) : PendingAction(
-        confirmSpeech = "${contact.name} కి కాల్ చేస్తున్నా, సరేనా?",
-        confirmDisplay = "${contact.name} (${contact.phoneNumber}) ki call chestunna, sare na?"
+        confirmSpeech = "${contact.name}, చివరి అంకెలు ${contact.last4Digits()} కి కాల్ చేస్తున్నా, సరేనా?",
+        confirmDisplay = "${contact.name} (Last 4: ${contact.last4Digits()}) ki call chestunna, sare na?",
+        needs3SecDelay = true
     )
 
     object ReadMessages : PendingAction(
@@ -52,8 +57,15 @@ sealed class PendingAction(val confirmSpeech: String, val confirmDisplay: String
     )
 
     class SendWhatsApp(val contact: ContactMatch, val messageText: String) : PendingAction(
-        confirmSpeech = "${contact.name} కి వాట్సాప్ లో $messageText అని మెసేజ్ పంపుతున్నా, సరేనా?",
-        confirmDisplay = "${contact.name} ki WhatsApp lo '$messageText' ani pampala?"
+        confirmSpeech = "${contact.name}, చివరి అంకెలు ${contact.last4Digits()} కి వాట్సాప్ లో $messageText అని మెసేజ్ పంపుతున్నా, సరేనా?",
+        confirmDisplay = "${contact.name} (Last 4: ${contact.last4Digits()}) ki WhatsApp lo '$messageText' ani pampala?",
+        needs3SecDelay = true
+    )
+
+    object Emergency112 : PendingAction(
+        confirmSpeech = "అత్యవసర సహాయం 112 కి కాల్ చేయమంటారా? సరేనా?",
+        confirmDisplay = "Emergency 112 ki call cheyyala?",
+        needs3SecDelay = false
     )
 }
 
@@ -61,7 +73,6 @@ sealed class CommandResult {
     data class ConfirmAction(val action: PendingAction) : CommandResult()
     data class NeedContactsPermission(val queryName: String, val pendingWhatsAppMsg: String? = null) : CommandResult()
     object NeedNotificationPermission : CommandResult()
-    object NeedAccessibilityPermission : CommandResult()
     data class MultipleContacts(val matches: List<ContactMatch>, val pendingWhatsAppMsg: String? = null) : CommandResult()
     data class Error(val message: String, val speakText: String) : CommandResult()
 }
@@ -70,14 +81,6 @@ object CommandHelper {
 
     fun hasNotificationPermission(context: Context): Boolean {
         return NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
-    }
-
-    fun hasAccessibilityPermission(context: Context): Boolean {
-        val enabled = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-        ) ?: return false
-        return enabled.contains(context.packageName)
     }
 
     fun isConfirmationYes(text: String): Boolean {
@@ -92,10 +95,15 @@ object CommandHelper {
         return noWords.any { lower.contains(it) }
     }
 
-    fun processAlternatives(context: Context, alternatives: List<String>, hasContactsPermission: Boolean): CommandResult {
+    fun processAlternatives(
+        context: Context,
+        alternatives: List<String>,
+        hasContactsPermission: Boolean,
+        kidsSafeMode: Boolean
+    ): CommandResult {
         var lastError: CommandResult? = null
         for (candidate in alternatives.take(5)) {
-            val res = processCommand(context, candidate, hasContactsPermission)
+            val res = processCommand(context, candidate, hasContactsPermission, kidsSafeMode)
             if (res !is CommandResult.Error) {
                 return res
             }
@@ -104,14 +112,38 @@ object CommandHelper {
             }
         }
         return lastError ?: CommandResult.Error(
-            "Ee command naaku ardham kaledu.",
-            "ఈ కమాండ్ నాకు అర్థం కాలేదు. మళ్ళీ చెప్పండి."
+            "Naku teliyadu. Dayachesi spastanga cheppandi.",
+            "నాకు తెలియదు. దయచేసి స్పష్టంగా చెప్పండి."
         )
     }
 
-    fun processCommand(context: Context, spokenText: String, hasContactsPermission: Boolean): CommandResult {
+    fun processCommand(
+        context: Context,
+        spokenText: String,
+        hasContactsPermission: Boolean,
+        kidsSafeMode: Boolean
+    ): CommandResult {
         val text = spokenText.trim()
         val lower = text.lowercase()
+
+        // Point 6: Emergency 112 Help
+        if (containsAny(lower, listOf("help", "emergency", "aapada", "ఆపద", "హెల్ప్", "సహాయం", "112"))) {
+            return CommandResult.ConfirmAction(PendingAction.Emergency112)
+        }
+
+        // Point 3: Health & Money guard
+        val sensitiveAdviceWords = listOf(
+            "doctor", "medicine", "tablet", "health", "fever", "pain",
+            "డాక్టర్", "మందులు", "టాబ్లెట్", "ఆరోగ్యం", "జ్వరం", "నొప్పి",
+            "money", "loan", "bank", "invest", "upi", "payment", "pay",
+            "డబ్బు", "లోన్", "బ్యాంక్", "పెట్టుబడి", "పేమెంట్"
+        )
+        if (containsAny(lower, sensitiveAdviceWords)) {
+            return CommandResult.Error(
+                "Aarogyam leda dabbu vishayallo nenu salaha ivvalenu. Doctor leda family ni adagandi.",
+                "ఆరోగ్యం లేదా డబ్బు విషయాల్లో నేను సలహా ఇవ్వలేను. దయచేసి డాక్టర్ లేదా కుటుంబ సభ్యులను అడగండి."
+            )
+        }
 
         // 1. Torch ON / OFF
         if (containsAny(lower, listOf("torch", "flash", "light", "టార్చ్", "లైట్", "ఫ్లాష్"))) {
@@ -124,7 +156,7 @@ object CommandHelper {
             return parseAlarmCommand(lower)
         }
 
-        // 3. Send WhatsApp Message (check BEFORE Open App & ReadMessages)
+        // 3. Send WhatsApp Message
         if (containsAny(lower, listOf("whatsapp", "వాట్సాప్")) &&
             containsAny(lower, listOf("send", "pampu", "పంపు", "పెట్టు", "చెప్పు", "cheppu", "message", "మెసేజ్"))
         ) {
@@ -133,7 +165,7 @@ object CommandHelper {
 
         // 4. Open an App
         if (containsAny(lower, listOf("open", "ఓపెన్", "తెరువు", "start"))) {
-            return findAppToOpen(context, lower)
+            return findAppToOpen(context, lower, kidsSafeMode)
         }
 
         // 5. Read New Messages
@@ -144,8 +176,14 @@ object CommandHelper {
             return CommandResult.ConfirmAction(PendingAction.ReadMessages)
         }
 
-        // 6. Play a Song
+        // 6. Play a Song (Point 4: Block random videos in Kids Safe Mode)
         if (containsAny(lower, listOf("song", "music", "paata", "పాట", "పాటలు", "మ్యూజిక్", "play"))) {
+            if (kidsSafeMode) {
+                return CommandResult.Error(
+                    "Kids Safe Mode ON lo undi. Random songs/videos open cheyyadam ledu.",
+                    "సేఫ్ మోడ్ ఆన్ లో ఉంది. బయటి పాటలు లేదా వీడియోలు ఓపెన్ చేయడం లేదు."
+                )
+            }
             val songQuery = extractSongQuery(text)
             return CommandResult.ConfirmAction(PendingAction.PlaySong(songQuery))
         }
@@ -155,8 +193,8 @@ object CommandHelper {
             val nameQuery = extractNameForCall(text)
             if (nameQuery.isBlank()) {
                 return CommandResult.Error(
-                    "Evariki call cheyalo peru sarigga vinapadaledu.",
-                    "ఎవరికి కాల్ చేయాలో పేరు సరిగ్గా వినపడలేదు. మళ్ళీ చెప్పండి."
+                    "Naku teliyadu. Evariki call cheyalo peru cheppandi.",
+                    "నాకు తెలియదు. ఎవరికి కాల్ చేయాలో పేరు చెప్పండి."
                 )
             }
             if (!hasContactsPermission) {
@@ -165,24 +203,19 @@ object CommandHelper {
             return searchContactForCall(context, nameQuery)
         }
 
+        // Point 3: Clear "Naku teliyadu" when unclear
         return CommandResult.Error(
-            "Ee command naaku ardham kaledu. Torch, Alarm, Call, Open App, Message, WhatsApp, leda Song ani cheppandi.",
-            "ఈ కమాండ్ నాకు అర్థం కాలేదు. మళ్ళీ చెప్పండి."
+            "Naku teliyadu. Torch, Alarm, Call, Open App, Message, WhatsApp, leda Help ani cheppandi.",
+            "నాకు తెలియదు. మళ్ళీ స్పష్టంగా చెప్పండి."
         )
     }
 
     private fun handleWhatsAppCommand(context: Context, text: String, hasContactsPermission: Boolean): CommandResult {
         val (nameQuery, msgBody) = parseWhatsAppParts(text)
-        if (nameQuery.isBlank()) {
+        if (nameQuery.isBlank() || msgBody.isBlank()) {
             return CommandResult.Error(
-                "Evariki WhatsApp cheyalo peru cheppandi (udaharana: Amma ki WhatsApp pampu Hi ani).",
-                "ఎవరికి వాట్సాప్ చేయాలో పేరు చెప్పండి."
-            )
-        }
-        if (msgBody.isBlank()) {
-            return CommandResult.Error(
-                "Em message pampalo cheppandi (udaharana: Amma ki WhatsApp pampu Hi ani).",
-                "ఏం మెసేజ్ పంపాలో చెప్పండి."
+                "Naku teliyadu. Evariki em message pampalo spastanga cheppandi.",
+                "నాకు తెలియదు. ఎవరికి ఏం మెసేజ్ పంపాలో స్పష్టంగా చెప్పండి."
             )
         }
         if (!hasContactsPermission) {
@@ -205,9 +238,7 @@ object CommandHelper {
             }
         }
 
-        if (splitIndex == -1) {
-            return Pair("", "")
-        }
+        if (splitIndex == -1) return Pair("", "")
 
         val beforePart = text.substring(0, splitIndex)
             .replace(Regex("(?i)whatsapp|వాట్సాప్"), " ")
@@ -233,7 +264,19 @@ object CommandHelper {
             is PendingAction.Call -> makeCall(context, action.contact)
             is PendingAction.ReadMessages -> readIncomingMessages()
             is PendingAction.SendWhatsApp -> openWhatsAppChat(context, action.contact, action.messageText)
+            is PendingAction.Emergency112 -> makeEmergencyCall(context)
         }
+    }
+
+    private fun makeEmergencyCall(context: Context): Pair<String, String> {
+        val uri = Uri.fromParts("tel", "112", null)
+        val hasCallPerm = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CALL_PHONE
+        ) == PackageManager.PERMISSION_GRANTED
+        val intent = if (hasCallPerm) Intent(Intent.ACTION_CALL, uri) else Intent(Intent.ACTION_DIAL, uri)
+        context.startActivity(intent)
+        return Pair("Emergency 112 ki connect chestunnanu.", "112 ఎమర్జెన్సీ కి కాల్ చేస్తున్నాను.")
     }
 
     private fun openWhatsAppChat(context: Context, contact: ContactMatch, messageText: String): Pair<String, String> {
@@ -640,7 +683,7 @@ object CommandHelper {
         return sb.toString().trim()
     }
 
-    private fun findAppToOpen(context: Context, lower: String): CommandResult {
+    private fun findAppToOpen(context: Context, lower: String, kidsSafeMode: Boolean): CommandResult {
         val aliases = mapOf(
             "వాట్సాప్" to "whatsapp",
             "యూట్యూబ్" to "youtube",
@@ -702,6 +745,15 @@ object CommandHelper {
             }
         }
 
+        // Point 4: Block Play Store / Payment apps in Kids Safe Mode
+        val blockedInSafeMode = listOf("play store", "vending", "phonepe", "gpay", "paytm", "bhim", "tez")
+        if (kidsSafeMode && blockedInSafeMode.any { cleaned.contains(it) }) {
+            return CommandResult.Error(
+                "Kids Safe Mode ON lo undi. Ee app open cheyyadam block chesam.",
+                "సేఫ్ మోడ్ ఆన్ లో ఉంది. ఈ యాప్ ఓపెన్ చేయడం కుదరదు."
+            )
+        }
+
         val romanCleaned = teluguToEnglish(cleaned)
         val appVariants = listOf(cleaned, romanCleaned).filter { it.isNotBlank() }
 
@@ -721,11 +773,17 @@ object CommandHelper {
 
         if (matchedApp != null) {
             val pkg = matchedApp.first.activityInfo.packageName
+            if (kidsSafeMode && blockedInSafeMode.any { pkg.lowercase().contains(it) }) {
+                return CommandResult.Error(
+                    "Kids Safe Mode ON lo undi. Ee app block chesam.",
+                    "సేఫ్ మోడ్ ఆన్ లో ఉంది. ఈ యాప్ ఓపెన్ చేయడం కుదరదు."
+                )
+            }
             return CommandResult.ConfirmAction(PendingAction.OpenApp(matchedApp.second, pkg))
         }
         return CommandResult.Error(
-            "'$cleaned' app dorakaledu.",
-            "$cleaned యాప్ మీ ఫోన్ లో దొరకలేదు."
+            "Naku teliyadu. '$cleaned' app mee phone lo dorakaledu.",
+            "నాకు తెలియదు. $cleaned యాప్ మీ ఫోన్ లో దొరకలేదు."
         )
     }
 
