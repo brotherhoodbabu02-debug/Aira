@@ -43,7 +43,7 @@ object CommandHelper {
             return setAlarmFromText(context, lower)
         }
 
-        // 3. Open an App (check BEFORE Call so "Calculator" doesn't match "కాల్")
+        // 3. Open an App (check BEFORE Call)
         if (containsAny(lower, listOf("open", "ఓపెన్", "తెరువు", "start"))) {
             return openApp(context, lower)
         }
@@ -208,18 +208,15 @@ object CommandHelper {
             val vClean = variant.lowercase().trim()
             val vSimple = simplifyPhonetic(vClean)
 
-            // 3 = Exact whole name match (e.g., "Nanna ❤️" -> "nanna" == "nanna")
             if (targetClean == vClean || targetSimple == vSimple) {
                 return 3
             }
 
-            // 2 = Exact whole word match (e.g., "Nanna Jio" contains word "nanna", not "pedananna")
             if (targetWords.any { it == vClean || simplifyPhonetic(it) == vSimple }) {
                 bestScore = maxOf(bestScore, 2)
                 continue
             }
 
-            // 1 = Substring or consonant skeleton match
             if (targetLower.contains(vClean) ||
                 targetRoman.contains(vClean) ||
                 (vSimple.length >= 2 && targetSimple.contains(vSimple))
@@ -282,7 +279,6 @@ object CommandHelper {
             )
         }
 
-        // If there are exact/whole-word matches (score >= 2), ignore weak substring matches like "Pedananna"
         val topScore = scoredMatches.first().second
         val finalMatches = if (topScore >= 2) {
             scoredMatches.filter { it.second >= 2 }.map { it.first }
@@ -397,9 +393,29 @@ object CommandHelper {
             "మ్యాప్స్" to "maps",
             "జీమెయిల్" to "gmail",
             "ఫోన్‌పే" to "phonepe",
+            "ఫోన్ పే" to "phonepe",
+            "గూగుల్ పే" to "gpay",
             "పేటీఎం" to "paytm",
+            "కాలిక్యులేటర్" to "calculator",
             "క్యాలిక్యులేటర్" to "calculator",
             "కాల్క్యులేటర్" to "calculator",
+            "క్యాలెండర్" to "calendar",
+            "కాలెండర్" to "calendar",
+            "గ్యాలరీ" to "gallery",
+            "ఫోటోస్" to "photos",
+            "క్లాక్" to "clock",
+            "గడియారం" to "clock",
+            "మెసేజెస్" to "messages",
+            "మెసేజ్" to "messages",
+            "కాంటాక్ట్స్" to "contacts",
+            "ఫైల్స్" to "files",
+            "ప్లే స్టోర్" to "play store",
+            "గూగుల్" to "google",
+            "నోట్స్" to "notes",
+            "రికార్డర్" to "recorder",
+            "ఎయిర్‌టెల్" to "airtel",
+            "ఎయిర్టెల్" to "airtel",
+            "జియో" to "jio",
             "సుడోకు" to "sudoku"
         )
 
