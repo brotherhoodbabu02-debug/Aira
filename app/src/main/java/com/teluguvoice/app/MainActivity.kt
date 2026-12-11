@@ -100,13 +100,16 @@ fun TeluguVoiceScreen() {
 
     var isListening by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Matladataniki Mic button nokkandi") }
-    var spokenText by remember { mutableStateOf("Commands: Torch on, 6 ki alarm pettu, Nanna ki call cheyi, WhatsApp open cheyi, Kotha message chaduvu") }
+    var spokenText by remember { mutableStateOf("Commands: Torch on, 6 ki alarm, Nanna ki call, WhatsApp pampu, Kotha message chaduvu") }
 
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
     var multipleContacts by remember { mutableStateOf<List<ContactMatch>>(emptyList()) }
+    var pendingWhatsAppForMultiple by remember { mutableStateOf<String?>(null) }
     var askContactsConsentForName by remember { mutableStateOf<String?>(null) }
+    var pendingWhatsAppForConsent by remember { mutableStateOf<String?>(null) }
     var askCallConsentContact by remember { mutableStateOf<ContactMatch?>(null) }
     var askNotificationConsent by remember { mutableStateOf(false) }
+    var askAccessibilityConsentAction by remember { mutableStateOf<PendingAction.SendWhatsApp?>(null) }
 
     var ttsReady by remember { mutableStateOf(false) }
     var teluguVoices by remember { mutableStateOf<List<Voice>>(emptyList()) }
@@ -137,25 +140,18 @@ fun TeluguVoiceScreen() {
         }
     }
 
-    fun switchVoice() {
-        if (teluguVoices.isEmpty()) {
-            statusText = "Phone lo oka Telugu voice maatrame undi."
-            speakTelugu("హలో, నేను తెలుగు వాయిస్.")
-            return
-        }
-        currentVoiceIndex = (currentVoiceIndex + 1) % teluguVoices.size
-        val selected = teluguVoices[currentVoiceIndex]
-        tts.voice = selected
-        statusText = "Voice ${currentVoiceIndex + 1}/${teluguVoices.size} select chesaru"
-        speakTelugu("హలో, నేను తెలుగు వాయిస్. ఈ వాయిస్ బాగుందా?")
-    }
-
     fun confirmAndExecute(action: PendingAction) {
         pendingAction = null
         if (action is PendingAction.Call && !hasCallPermission) {
             askCallConsentContact = action.contact
             statusText = "Direct call cheyadaniki Phone Call permission kavali."
             speakTelugu("డైరెక్ట్ కాల్ చేయడానికి ఫోన్ కాల్ పర్మిషన్ కావాలి.")
+            return
+        }
+        if (action is PendingAction.SendWhatsApp && !CommandHelper.hasAccessibilityPermission(context)) {
+            askAccessibilityConsentAction = action
+            statusText = "WhatsApp helper kosam Accessibility ON cheyandi (leda direct open cheyandi)."
+            speakTelugu("వాట్సాప్ లో సహాయం చేయడానికి యాక్సెసిబిలిటీ పర్మిషన్ ఆన్ చేయండి.")
             return
         }
         val (displayMsg, speechMsg) = CommandHelper.executeAction(context, action)
@@ -179,9 +175,11 @@ fun TeluguVoiceScreen() {
     ) { granted ->
         hasContactsPermission = granted
         val queryName = askContactsConsentForName
+        val waMsg = pendingWhatsAppForConsent
         askContactsConsentForName = null
+        pendingWhatsAppForConsent = null
         if (granted && !queryName.isNullOrBlank()) {
-            when (val res = CommandHelper.searchContactForCall(context, queryName)) {
+            when (val res = CommandHelper.searchContactForCall(context, queryName, waMsg)) {
                 is CommandResult.ConfirmAction -> {
                     pendingAction = res.action
                     statusText = res.action.confirmDisplay
@@ -189,8 +187,9 @@ fun TeluguVoiceScreen() {
                 }
                 is CommandResult.MultipleContacts -> {
                     multipleContacts = res.matches
+                    pendingWhatsAppForMultiple = res.pendingWhatsAppMsg
                     statusText = "Okati kante ekkuva contacts unnayi. Select cheyandi:"
-                    speakTelugu("ఒకటి కంటే ఎక్కువ కాంటాక్ట్స్ ఉన్నాయి, ఎవరికి కాల్ చేయాలో ఎంచుకోండి.")
+                    speakTelugu("ఒకటి కంటే ఎక్కువ కాంటాక్ట్స్ ఉన్నాయి, ఎవరికి పంపాలో ఎంచుకోండి.")
                 }
                 is CommandResult.Error -> {
                     statusText = res.message
@@ -199,7 +198,7 @@ fun TeluguVoiceScreen() {
                 else -> {}
             }
         } else if (!granted) {
-            statusText = "Contacts permission lekapothe peru chusi call cheyadam kudaradu."
+            statusText = "Contacts permission lekapothe peru chudadam kudaradu."
         }
     }
 
@@ -238,9 +237,12 @@ fun TeluguVoiceScreen() {
 
         pendingAction = null
         multipleContacts = emptyList()
+        pendingWhatsAppForMultiple = null
         askContactsConsentForName = null
+        pendingWhatsAppForConsent = null
         askCallConsentContact = null
         askNotificationConsent = false
+        askAccessibilityConsentAction = null
 
         when (val result = CommandHelper.processAlternatives(context, alternatives, hasContactsPermission)) {
             is CommandResult.ConfirmAction -> {
@@ -250,18 +252,23 @@ fun TeluguVoiceScreen() {
             }
             is CommandResult.NeedContactsPermission -> {
                 askContactsConsentForName = result.queryName
-                statusText = "Call cheyadaniki Contacts permission kavali."
-                speakTelugu("కాల్ చేయడానికి కాంటాక్ట్స్ పర్మిషన్ కావాలి.")
+                pendingWhatsAppForConsent = result.pendingWhatsAppMsg
+                statusText = "Contacts permission kavali."
+                speakTelugu("కాంటాక్ట్స్ పర్మిషన్ కావాలి.")
             }
             is CommandResult.NeedNotificationPermission -> {
                 askNotificationConsent = true
                 statusText = "Messages chadavadaniki Notification Access kavali."
                 speakTelugu("మెసేజ్‌లు చదవడానికి నోటిఫికేషన్ పర్మిషన్ కావాలి.")
             }
+            is CommandResult.NeedAccessibilityPermission -> {
+                statusText = "Accessibility permission kavali."
+            }
             is CommandResult.MultipleContacts -> {
                 multipleContacts = result.matches
+                pendingWhatsAppForMultiple = result.pendingWhatsAppMsg
                 statusText = "Okati kante ekkuva contacts unnayi. Select cheyandi:"
-                speakTelugu("ఒకటి కంటే ఎక్కువ కాంటాక్ట్స్ ఉన్నాయి, ఎవరికి కాల్ చేయాలో ఎంచుకోండి.")
+                speakTelugu("ఒకటి కంటే ఎక్కువ కాంటాక్ట్స్ ఉన్నాయి, ఎంచుకోండి.")
             }
             is CommandResult.Error -> {
                 statusText = result.message
@@ -357,7 +364,16 @@ fun TeluguVoiceScreen() {
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
             )
-            TextButton(onClick = { switchVoice() }) {
+            TextButton(onClick = {
+                if (teluguVoices.isEmpty()) {
+                    speakTelugu("హలో, నేను తెలుగు వాయిస్.")
+                } else {
+                    currentVoiceIndex = (currentVoiceIndex + 1) % teluguVoices.size
+                    tts.voice = teluguVoices[currentVoiceIndex]
+                    statusText = "Voice ${currentVoiceIndex + 1}/${teluguVoices.size} select chesaru"
+                    speakTelugu("హలో, నేను తెలుగు వాయిస్. ఈ వాయిస్ బాగుందా?")
+                }
+            }) {
                 Text("🔊 Voice మార్చు")
             }
         }
@@ -420,7 +436,47 @@ fun TeluguVoiceScreen() {
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // DPDP Consent Card for Notification Access (Stage 4)
+                // DPDP Consent Card for Accessibility (Stage 5)
+                askAccessibilityConsentAction?.let { waAction ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Accessibility Permission Enduku Kavali?",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 16.sp
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "WhatsApp chat lo Send button focus cheyadaniki maatrame idi vadatamu. Bank/Password screens eppudu chadavamu, final Send button meere nokkali.",
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row {
+                                OutlinedButton(onClick = {
+                                    askAccessibilityConsentAction = null
+                                    val (d, s) = CommandHelper.executeAction(context, waAction)
+                                    statusText = d
+                                    speakTelugu(s)
+                                }) {
+                                    Text("Direct Open Cheyi")
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Button(onClick = {
+                                    askAccessibilityConsentAction = null
+                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                }) {
+                                    Text("Settings Open")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // DPDP Consent Card for Notification Access
                 if (askNotificationConsent) {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(
@@ -475,7 +531,10 @@ fun TeluguVoiceScreen() {
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Row {
-                                OutlinedButton(onClick = { askContactsConsentForName = null }) {
+                                OutlinedButton(onClick = {
+                                    askContactsConsentForName = null
+                                    pendingWhatsAppForConsent = null
+                                }) {
                                     Text("Vaddu")
                                 }
                                 Spacer(modifier = Modifier.width(12.dp))
@@ -566,18 +625,24 @@ fun TeluguVoiceScreen() {
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = "Evariki call cheyalo select cheyandi:",
+                                text = "Evariko select cheyandi:",
                                 fontWeight = FontWeight.SemiBold
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             multipleContacts.forEach { contact ->
                                 OutlinedButton(
                                     onClick = {
+                                        val waMsg = pendingWhatsAppForMultiple
                                         multipleContacts = emptyList()
-                                        val callAction = PendingAction.Call(contact)
-                                        pendingAction = callAction
-                                        statusText = callAction.confirmDisplay
-                                        speakTelugu(callAction.confirmSpeech)
+                                        pendingWhatsAppForMultiple = null
+                                        val nextAction = if (waMsg != null) {
+                                            PendingAction.SendWhatsApp(contact, waMsg)
+                                        } else {
+                                            PendingAction.Call(contact)
+                                        }
+                                        pendingAction = nextAction
+                                        statusText = nextAction.confirmDisplay
+                                        speakTelugu(nextAction.confirmSpeech)
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
