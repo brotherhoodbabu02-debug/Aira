@@ -1,0 +1,98 @@
+package com.teluguvoice.app
+
+import android.app.KeyguardManager
+import android.content.Context
+import android.media.AudioManager
+import androidx.compose.runtime.mutableStateListOf
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+sealed class AiraAlert {
+    data class ScamWarning(val sender: String) : AiraAlert()
+    object OtpCallWarning : AiraAlert()
+    data class DebitAlert(val amountText: String) : AiraAlert()
+}
+
+object AiraSafety {
+    private val _alerts = MutableSharedFlow<AiraAlert>(extraBufferCapacity = 10)
+    val alerts = _alerts.asSharedFlow()
+
+    val activityHistory = mutableStateListOf<String>()
+
+    fun logActivity(actionText: String) {
+        val time = SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+        activityHistory.add(0, "$time — $actionText")
+        if (activityHistory.size > 25) {
+            activityHistory.removeAt(activityHistory.lastIndex)
+        }
+    }
+
+    fun clearHistory() {
+        activityHistory.clear()
+    }
+
+    fun isPhoneLocked(context: Context): Boolean {
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        return km?.isKeyguardLocked == true
+    }
+
+    fun isOnPhoneCall(context: Context): Boolean {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val mode = am?.mode ?: AudioManager.MODE_NORMAL
+        return mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION
+    }
+
+    private val scamKeywords = listOf(
+        "kyc", "lottery", "won", "prize", "reward", "jackpot",
+        "pan update", "aadhaar update", "account blocked", "account suspended",
+        "sim block", "electricity bill", "power cut", "click here",
+        "bit.ly", "tinyurl", "apk", "లాటరీ", "కేవైసీ", "బహుమతి"
+    )
+
+    private val otpKeywords = listOf(
+        "otp", "one time password", "verification code", "ఓటీపీ"
+    )
+
+    private val debitKeywords = listOf(
+        "debited", "spent", "withdrawn", "sent rs", "paid rs", "upi", "a/c"
+    )
+
+    fun inspectNotification(context: Context, title: String, text: String): String? {
+        val combined = "$title $text"
+        val lower = combined.lowercase()
+
+        // 1. OTP Protection (never read OTP digits; warn if on call)
+        if (otpKeywords.any { lower.contains(it) }) {
+            if (isOnPhoneCall(context)) {
+                _alerts.tryEmit(AiraAlert.OtpCallWarning)
+                logActivity("కాల్ మధ్యలో OTP హెచ్చరిక ఇచ్చాను")
+                return "జాగ్రత్త! కాల్ మధ్యలో ఓటీపీ వచ్చింది. ఓటీపీ ఎవ్వరికీ చెప్పకండి, బ్యాంకు ఎన్నడూ అడగదు."
+            }
+            return null
+        }
+
+        // 2. Scam Warning
+        val hasUnknownLink = lower.contains("http://") || lower.contains("bit.ly") || lower.contains("tinyurl")
+        if (scamKeywords.any { lower.contains(it) } || (hasUnknownLink && (lower.contains("bank") || lower.contains("update") || lower.contains("free")))) {
+            val sender = title.ifEmpty { "తెలియని నంబర్" }
+            _alerts.tryEmit(AiraAlert.ScamWarning(sender))
+            logActivity("మోసం మెసేజ్ హెచ్చరిక ($sender)")
+            return "జాగ్రత్త! ఇది మోసం మెసేజ్ లాగా ఉంది. ఇందులో ఉన్న లింక్ ఓపెన్ చేయకండి."
+        }
+
+        // 3. Bank Debit Alert
+        if (debitKeywords.any { lower.contains(it) } && (lower.contains("debited") || lower.contains("spent") || lower.contains("withdrawn") || lower.contains("paid"))) {
+            val amountMatch = Regex("(?:rs\\.?|inr|₹)\\s*([\\d,]+(?:\\.\\d{1,2})?)", RegexOption.IGNORE_CASE)
+                .find(combined)
+            val amount = amountMatch?.groupValues?.getOrNull(1)?.let { "₹$it" } ?: "కొంత డబ్బు"
+            _alerts.tryEmit(AiraAlert.DebitAlert(amount))
+            logActivity("డబ్బు కట్ అలర్ట్ ($amount)")
+            return "మీ అకౌంట్ నుండి $amount కట్ అయ్యాయి. మీరే చేశారా?"
+        }
+
+        return null
+    }
+}
