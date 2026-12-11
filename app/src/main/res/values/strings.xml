@@ -1,4 +1,3 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="accessibility_description">Telugu Voice WhatsApp helper (stops on banking and password screens)</string>
+    <string name="accessibility_description">Aira WhatsApp helper (stops on banking and password screens)</string>
 </resources>
