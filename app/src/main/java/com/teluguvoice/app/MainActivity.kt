@@ -4,10 +4,12 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -31,9 +33,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -96,19 +100,31 @@ fun TeluguVoiceScreen() {
 
     var isListening by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Matladataniki Mic button nokkandi") }
-    var spokenText by remember { mutableStateOf("Commands: Torch on, 6 ki alarm pettu, Nanna ki call cheyi, WhatsApp open cheyi, Song play cheyi") }
+    var spokenText by remember { mutableStateOf("Commands: Torch on, 6 ki alarm pettu, Nanna ki call cheyi, WhatsApp open cheyi, Kotha message chaduvu") }
 
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
     var multipleContacts by remember { mutableStateOf<List<ContactMatch>>(emptyList()) }
     var askContactsConsentForName by remember { mutableStateOf<String?>(null) }
     var askCallConsentContact by remember { mutableStateOf<ContactMatch?>(null) }
+    var askNotificationConsent by remember { mutableStateOf(false) }
 
     var ttsReady by remember { mutableStateOf(false) }
+    var teluguVoices by remember { mutableStateOf<List<Voice>>(emptyList()) }
+    var currentVoiceIndex by remember { mutableIntStateOf(0) }
+
     val tts = remember {
         var instance: TextToSpeech? = null
         instance = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 instance?.language = Locale("te", "IN")
+                val voices = instance?.voices
+                    ?.filter { it.locale.language == "te" }
+                    ?.sortedBy { it.name }
+                    ?: emptyList()
+                teluguVoices = voices
+                if (voices.isNotEmpty()) {
+                    instance?.voice = voices[0]
+                }
                 ttsReady = true
             }
         }
@@ -119,6 +135,19 @@ fun TeluguVoiceScreen() {
         if (ttsReady) {
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "tv_reply")
         }
+    }
+
+    fun switchVoice() {
+        if (teluguVoices.isEmpty()) {
+            statusText = "Phone lo oka Telugu voice maatrame undi."
+            speakTelugu("హలో, నేను తెలుగు వాయిస్.")
+            return
+        }
+        currentVoiceIndex = (currentVoiceIndex + 1) % teluguVoices.size
+        val selected = teluguVoices[currentVoiceIndex]
+        tts.voice = selected
+        statusText = "Voice ${currentVoiceIndex + 1}/${teluguVoices.size} select chesaru"
+        speakTelugu("హలో, నేను తెలుగు వాయిస్. ఈ వాయిస్ బాగుందా?")
     }
 
     fun confirmAndExecute(action: PendingAction) {
@@ -211,6 +240,7 @@ fun TeluguVoiceScreen() {
         multipleContacts = emptyList()
         askContactsConsentForName = null
         askCallConsentContact = null
+        askNotificationConsent = false
 
         when (val result = CommandHelper.processAlternatives(context, alternatives, hasContactsPermission)) {
             is CommandResult.ConfirmAction -> {
@@ -222,6 +252,11 @@ fun TeluguVoiceScreen() {
                 askContactsConsentForName = result.queryName
                 statusText = "Call cheyadaniki Contacts permission kavali."
                 speakTelugu("కాల్ చేయడానికి కాంటాక్ట్స్ పర్మిషన్ కావాలి.")
+            }
+            is CommandResult.NeedNotificationPermission -> {
+                askNotificationConsent = true
+                statusText = "Messages chadavadaniki Notification Access kavali."
+                speakTelugu("మెసేజ్‌లు చదవడానికి నోటిఫికేషన్ పర్మిషన్ కావాలి.")
             }
             is CommandResult.MultipleContacts -> {
                 multipleContacts = result.matches
@@ -311,12 +346,21 @@ fun TeluguVoiceScreen() {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = "Telugu Voice",
-            fontSize = 28.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Telugu Voice",
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            TextButton(onClick = { switchVoice() }) {
+                Text("🔊 Voice మార్చు")
+            }
+        }
 
         if (!hasMicPermission) {
             Card(
@@ -375,6 +419,41 @@ fun TeluguVoiceScreen() {
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
+
+                // DPDP Consent Card for Notification Access (Stage 4)
+                if (askNotificationConsent) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Notification Access Enduku Kavali?",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 16.sp
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Kotha WhatsApp / SMS messages chadivi vinipinchadaniki maatrame Notification Access kavali. Messages ekkada save cheyyamu, server ki pampamu, mariyu OTP/Bank messages chadavamu.",
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row {
+                                OutlinedButton(onClick = { askNotificationConsent = false }) {
+                                    Text("Vaddu")
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Button(onClick = {
+                                    askNotificationConsent = false
+                                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                }) {
+                                    Text("Settings Open Cheyi")
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // DPDP Consent Card for Contacts
                 if (askContactsConsentForName != null) {
@@ -449,7 +528,7 @@ fun TeluguVoiceScreen() {
                     }
                 }
 
-                // Voice + Button Confirmation Card for ANY Action
+                // Voice + Button Confirmation Card
                 pendingAction?.let { action ->
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(
@@ -479,7 +558,7 @@ fun TeluguVoiceScreen() {
                     }
                 }
 
-                // Multiple Contacts Selection Card (Never Guess)
+                // Multiple Contacts Selection Card
                 if (multipleContacts.isNotEmpty()) {
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(
