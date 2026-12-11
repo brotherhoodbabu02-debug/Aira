@@ -1,6 +1,7 @@
 package com.teluguvoice.app
 
 sealed class VoiceCommand {
+    object EmergencySos : VoiceCommand()
     object Emergency112 : VoiceCommand()
     object HealthMoneyGuard : VoiceCommand()
     data class Torch(val turnOn: Boolean) : VoiceCommand()
@@ -19,7 +20,13 @@ object CommandHelper {
         val text = rawInput.trim()
         val lower = text.lowercase()
 
-        // 1. Emergency 112
+        // 1A. Family SOS ("help" 3 times / "sos" / "ఆపద" 2+ times)
+        val helpCount = Regex("help|aapada|ఆపద|హెల్ప్").findAll(lower).count()
+        if (lower.contains("sos") || helpCount >= 3) {
+            return VoiceCommand.EmergencySos
+        }
+
+        // 1B. Emergency 112
         val emergencyWords = listOf("112", "help", "aapada", "ఆపద", "హెల్ప్", "ఎమర్జెన్సీ", "సహాయం")
         if (emergencyWords.any { lower.contains(it) }) {
             return VoiceCommand.Emergency112
