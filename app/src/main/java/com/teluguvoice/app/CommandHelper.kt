@@ -11,6 +11,7 @@ import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.MediaStore
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 data class ContactMatch(
@@ -43,20 +44,30 @@ sealed class PendingAction(val confirmSpeech: String, val confirmDisplay: String
         confirmSpeech = "${contact.name} కి కాల్ చేస్తున్నా, సరేనా?",
         confirmDisplay = "${contact.name} (${contact.phoneNumber}) ki call chestunna, sare na?"
     )
+
+    object ReadMessages : PendingAction(
+        confirmSpeech = "కొత్త మెసేజ్‌లు చదవమంటారా, సరేనా?",
+        confirmDisplay = "Kotha messages chaduvutunna, sare na?"
+    )
 }
 
 sealed class CommandResult {
     data class ConfirmAction(val action: PendingAction) : CommandResult()
     data class NeedContactsPermission(val queryName: String) : CommandResult()
+    object NeedNotificationPermission : CommandResult()
     data class MultipleContacts(val matches: List<ContactMatch>) : CommandResult()
     data class Error(val message: String, val speakText: String) : CommandResult()
 }
 
 object CommandHelper {
 
+    fun hasNotificationPermission(context: Context): Boolean {
+        return NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+    }
+
     fun isConfirmationYes(text: String): Boolean {
         val lower = text.lowercase()
-        val yesWords = listOf("సరే", "అవును", "ఓకే", "చెయ్యి", "చేయి", "పెట్టు", "sare", "avunu", "yes", "ok", "okay", "cheyi", "cheyyi")
+        val yesWords = listOf("సరే", "అవును", "ఓకే", "చెయ్యి", "చేయి", "పెట్టు", "చదువు", "sare", "avunu", "yes", "ok", "okay", "cheyi", "cheyyi")
         return yesWords.any { lower.contains(it) }
     }
 
@@ -98,18 +109,26 @@ object CommandHelper {
             return parseAlarmCommand(lower)
         }
 
-        // 3. Open an App (check BEFORE Call)
+        // 3. Open an App (check BEFORE Call & ReadMessages)
         if (containsAny(lower, listOf("open", "ఓపెన్", "తెరువు", "start"))) {
             return findAppToOpen(context, lower)
         }
 
-        // 4. Play a Song
+        // 4. Read New Messages
+        if (containsAny(lower, listOf("message", "messages", "sms", "మెసేజ్", "మెసేజెస్", "సందేశం", "చదువు", "read"))) {
+            if (!hasNotificationPermission(context)) {
+                return CommandResult.NeedNotificationPermission
+            }
+            return CommandResult.ConfirmAction(PendingAction.ReadMessages)
+        }
+
+        // 5. Play a Song
         if (containsAny(lower, listOf("song", "music", "paata", "పాట", "పాటలు", "మ్యూజిక్", "play"))) {
             val songQuery = extractSongQuery(text)
             return CommandResult.ConfirmAction(PendingAction.PlaySong(songQuery))
         }
 
-        // 5. Call a Contact
+        // 6. Call a Contact
         if (containsAny(lower, listOf("call", "కాల్", "ఫోన్", "phone"))) {
             val nameQuery = extractNameForCall(text)
             if (nameQuery.isBlank()) {
@@ -125,7 +144,7 @@ object CommandHelper {
         }
 
         return CommandResult.Error(
-            "Ee command naaku ardham kaledu. Torch, Alarm, Call, Open App, leda Song ani cheppandi.",
+            "Ee command naaku ardham kaledu. Torch, Alarm, Call, Open App, Message, leda Song ani cheppandi.",
             "ఈ కమాండ్ నాకు అర్థం కాలేదు. మళ్ళీ చెప్పండి."
         )
     }
@@ -137,7 +156,22 @@ object CommandHelper {
             is PendingAction.OpenApp -> launchApp(context, action.label, action.packageName)
             is PendingAction.PlaySong -> startSong(context, action.query)
             is PendingAction.Call -> makeCall(context, action.contact)
+            is PendingAction.ReadMessages -> readIncomingMessages()
         }
+    }
+
+    private fun readIncomingMessages(): Pair<String, String> {
+        val msgs = MessageStore.getAndClearMessages()
+        if (msgs.isEmpty()) {
+            return Pair("Kotha messages emi levu.", "కొత్త మెసేజ్‌లు ఏమీ లేవు.")
+        }
+        val speechBuilder = StringBuilder()
+        val displayBuilder = StringBuilder()
+        for (m in msgs) {
+            speechBuilder.append("${m.appName} లో ${m.sender} పంపిన మెసేజ్: ${m.body}. ")
+            displayBuilder.append("${m.appName} (${m.sender}): ${m.body}\n")
+        }
+        return Pair(displayBuilder.toString().trim(), speechBuilder.toString().trim())
     }
 
     fun makeCall(context: Context, contact: ContactMatch, forceDialer: Boolean = false): Pair<String, String> {
