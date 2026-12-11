@@ -109,7 +109,6 @@ fun TeluguVoiceScreen() {
     var pendingWhatsAppForConsent by remember { mutableStateOf<String?>(null) }
     var askCallConsentContact by remember { mutableStateOf<ContactMatch?>(null) }
     var askNotificationConsent by remember { mutableStateOf(false) }
-    var askAccessibilityConsentAction by remember { mutableStateOf<PendingAction.SendWhatsApp?>(null) }
 
     var ttsReady by remember { mutableStateOf(false) }
     var teluguVoices by remember { mutableStateOf<List<Voice>>(emptyList()) }
@@ -146,12 +145,6 @@ fun TeluguVoiceScreen() {
             askCallConsentContact = action.contact
             statusText = "Direct call cheyadaniki Phone Call permission kavali."
             speakTelugu("డైరెక్ట్ కాల్ చేయడానికి ఫోన్ కాల్ పర్మిషన్ కావాలి.")
-            return
-        }
-        if (action is PendingAction.SendWhatsApp && !CommandHelper.hasAccessibilityPermission(context)) {
-            askAccessibilityConsentAction = action
-            statusText = "WhatsApp helper kosam Accessibility ON cheyandi (leda direct open cheyandi)."
-            speakTelugu("వాట్సాప్ లో సహాయం చేయడానికి యాక్సెసిబిలిటీ పర్మిషన్ ఆన్ చేయండి.")
             return
         }
         val (displayMsg, speechMsg) = CommandHelper.executeAction(context, action)
@@ -242,7 +235,6 @@ fun TeluguVoiceScreen() {
         pendingWhatsAppForConsent = null
         askCallConsentContact = null
         askNotificationConsent = false
-        askAccessibilityConsentAction = null
 
         when (val result = CommandHelper.processAlternatives(context, alternatives, hasContactsPermission)) {
             is CommandResult.ConfirmAction -> {
@@ -435,46 +427,6 @@ fun TeluguVoiceScreen() {
                 }
 
                 Spacer(modifier = Modifier.height(16.dp))
-
-                // DPDP Consent Card for Accessibility (Stage 5)
-                askAccessibilityConsentAction?.let { waAction ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "Accessibility Permission Enduku Kavali?",
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 16.sp
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "WhatsApp chat lo Send button focus cheyadaniki maatrame idi vadatamu. Bank/Password screens eppudu chadavamu, final Send button meere nokkali.",
-                                fontSize = 14.sp,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Row {
-                                OutlinedButton(onClick = {
-                                    askAccessibilityConsentAction = null
-                                    val (d, s) = CommandHelper.executeAction(context, waAction)
-                                    statusText = d
-                                    speakTelugu(s)
-                                }) {
-                                    Text("Direct Open Cheyi")
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Button(onClick = {
-                                    askAccessibilityConsentAction = null
-                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                                }) {
-                                    Text("Settings Open")
-                                }
-                            }
-                        }
-                    }
-                }
 
                 // DPDP Consent Card for Notification Access
                 if (askNotificationConsent) {
