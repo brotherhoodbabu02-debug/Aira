@@ -4,130 +4,100 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
-data class IncomingMessage(
-    val appName: String,
-    val sender: String,
-    val body: String
-)
-
-object MessageStore {
-    private val messages = mutableListOf<IncomingMessage>()
-
-    fun addMessage(msg: IncomingMessage) {
-        synchronized(messages) {
-            if (messages.size >= 10) {
-                messages.removeAt(0)
-            }
-            messages.add(msg)
-        }
-    }
-
-    fun getAndClearMessages(): List<IncomingMessage> {
-        synchronized(messages) {
-            val copy = messages.toList()
-            messages.clear()
-            return copy
-        }
-    }
-}
-
 class MessageNotificationService : NotificationListenerService() {
 
-    private val channelId = "telugu_voice_active"
-    private val notifId = 1001
+    companion object {
+        private const val CHANNEL_ID = "aira_status"
+        private const val NOTIF_ID = 1001
+        private val recentMessages = mutableListOf<String>()
 
-    private val messagingPackages = setOf(
-        "com.whatsapp",
-        "com.whatsapp.w4b",
-        "com.google.android.apps.messaging",
-        "com.android.mms",
-        "org.telegram.messenger",
-        "com.facebook.orca",
-        "com.instagram.android"
-    )
+        fun getRecentMessages(): List<String> = synchronized(recentMessages) {
+            recentMessages.toList()
+        }
 
-    private val sensitiveKeywords = listOf(
-        "otp", "one time password", "verification code", "passcode",
-        "password", "cvv", "pin ", "debited", "credited", "upi",
-        "bank", "a/c", "account", "txn", "ఓటీపీ", "పాస్‌వర్డ్"
-    )
+        fun clearMessages() = synchronized(recentMessages) {
+            recentMessages.clear()
+        }
+
+        private val sensitiveKeywords = listOf(
+            "otp", "one time password", "pin", "cvv", "password",
+            "debited", "credited", "a/c", "account", "upi", "bank",
+            "balance", "transaction", "txn", "ఓటీపీ", "బ్యాంకు", "పిన్"
+        )
+    }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        showActiveNotification()
+        showActiveStatusNotification()
     }
 
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.cancel(notifId)
-    }
-
-    private fun showActiveNotification() {
-        try {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            val channel = NotificationChannel(
-                channelId,
-                "Telugu Voice Active Status",
-                NotificationManager.IMPORTANCE_LOW
-            )
-            nm.createNotificationChannel(channel)
-            val notif = Notification.Builder(this, channelId)
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-                .setContentTitle("Telugu Voice Active")
-                .setContentText("New message reading is ON (no data saved)")
-                .setOngoing(true)
-                .build()
-            nm.notify(notifId, notif)
-        } catch (_: Exception) {
-        }
+        nm.cancel(NOTIF_ID)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
         val pkg = sbn.packageName ?: return
         if (pkg == packageName) return
-        if (pkg !in messagingPackages) return
 
-        val notification = sbn.notification ?: return
-        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
-        if ((notification.flags and Notification.FLAG_ONGOING_EVENT) != 0) return
+        val allowedApps = setOf(
+            "com.whatsapp",
+            "com.whatsapp.w4b",
+            "com.google.android.apps.messaging",
+            "com.android.mms",
+            "com.samsung.android.messaging"
+        )
+        if (pkg !in allowedApps) return
 
-        val extras = notification.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim() ?: return
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim() ?: return
-        if (text.isBlank()) return
+        val extras = sbn.notification?.extras ?: return
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+        if (text.isEmpty()) return
 
         val combinedLower = "$title $text".lowercase()
-        val isSensitive = sensitiveKeywords.any { combinedLower.contains(it) }
-
-        val appLabel = when {
-            pkg.contains("whatsapp") -> "WhatsApp"
-            pkg.contains("telegram") -> "Telegram"
-            pkg.contains("instagram") -> "Instagram"
-            pkg.contains("orca") -> "Messenger"
-            else -> "SMS"
+        if (sensitiveKeywords.any { combinedLower.contains(it) }) {
+            return
         }
 
-        if (isSensitive) {
-            MessageStore.addMessage(
-                IncomingMessage(
-                    appName = appLabel,
-                    sender = title,
-                    body = "బ్యాంక్ లేదా ఓటీపీ మెసేజ్ వచ్చింది, సేఫ్టీ కోసం చదవడం లేదు."
-                )
+        val formatted = if (title.isNotEmpty()) "$title నుండి మెసేజ్: $text" else text
+        synchronized(recentMessages) {
+            if (recentMessages.lastOrNull() != formatted) {
+                recentMessages.add(formatted)
+                if (recentMessages.size > 5) {
+                    recentMessages.removeAt(0)
+                }
+            }
+        }
+    }
+
+    private fun showActiveStatusNotification() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Aira Active Status",
+                NotificationManager.IMPORTANCE_LOW
             )
+            nm.createNotificationChannel(channel)
+        }
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
         } else {
-            MessageStore.addMessage(
-                IncomingMessage(
-                    appName = appLabel,
-                    sender = title,
-                    body = text
-                )
-            )
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
         }
+        val notif = builder
+            .setContentTitle("Aira ఆన్ లో ఉంది")
+            .setContentText("కొత్త మెసేజ్‌లు చదవడానికి సిద్ధంగా ఉంది (ఫోన్ లోనే సురక్షితం)")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .build()
+        nm.notify(NOTIF_ID, notif)
     }
 }
