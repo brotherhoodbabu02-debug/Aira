@@ -7,11 +7,14 @@ import android.content.Context
 import android.os.Build
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.speech.tts.TextToSpeech
+import java.util.Locale
 
 class MessageNotificationService : NotificationListenerService() {
 
     companion object {
         private const val CHANNEL_ID = "aira_status"
+        private const val ALERT_CHANNEL_ID = "aira_safety_alerts"
         private const val NOTIF_ID = 1001
         private val recentMessages = mutableListOf<String>()
 
@@ -28,6 +31,24 @@ class MessageNotificationService : NotificationListenerService() {
             "debited", "credited", "a/c", "account", "upi", "bank",
             "balance", "transaction", "txn", "ఓటీపీ", "బ్యాంకు", "పిన్"
         )
+    }
+
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+
+    override fun onCreate() {
+        super.onCreate()
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.language = Locale("te", "IN")
+                ttsReady = true
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        tts?.shutdown()
+        super.onDestroy()
     }
 
     override fun onListenerConnected() {
@@ -60,6 +81,17 @@ class MessageNotificationService : NotificationListenerService() {
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
         if (text.isEmpty()) return
 
+        // Safety check 1, 2, 3 (OTP during call, Scam, Bank Debit)
+        val urgentWarning = AiraSafety.inspectNotification(this, title, text)
+        if (urgentWarning != null) {
+            showUrgentSafetyNotification(urgentWarning)
+            if (ttsReady) {
+                tts?.speak(urgentWarning, TextToSpeech.QUEUE_FLUSH, null, "aira_alert")
+            }
+            return
+        }
+
+        // Do not store sensitive financial/OTP messages
         val combinedLower = "$title $text".lowercase()
         if (sensitiveKeywords.any { combinedLower.contains(it) }) {
             return
@@ -74,6 +106,31 @@ class MessageNotificationService : NotificationListenerService() {
                 }
             }
         }
+    }
+
+    private fun showUrgentSafetyNotification(message: String) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                ALERT_CHANNEL_ID,
+                "Aira Safety Alerts",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            nm.createNotificationChannel(channel)
+        }
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, ALERT_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val notif = builder
+            .setContentTitle("🚨 Aira భద్రత హెచ్చరిక")
+            .setContentText(message)
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(1002, notif)
     }
 
     private fun showActiveStatusNotification() {
@@ -94,7 +151,7 @@ class MessageNotificationService : NotificationListenerService() {
         }
         val notif = builder
             .setContentTitle("Aira ఆన్ లో ఉంది")
-            .setContentText("కొత్త మెసేజ్‌లు చదవడానికి సిద్ధంగా ఉంది (ఫోన్ లోనే సురక్షితం)")
+            .setContentText("స్కామ్ & మెసేజ్ రక్షణ సిద్ధంగా ఉంది (ఫోన్ లోనే సురక్షితం)")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .build()
