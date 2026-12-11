@@ -187,7 +187,8 @@ object CommandHelper {
             .replace("th", "t")
             .replace("kh", "k")
             .replace("gh", "g")
-            .replace("jh", "j")
+            .replace("jh", "g")
+            .replace("j", "g")
             .replace("sh", "s")
             .replace("w", "v")
             .replace("z", "s")
@@ -196,36 +197,61 @@ object CommandHelper {
             .replace(Regex("(.)\\1+"), "$1")
     }
 
+    private fun editDistance(a: String, b: String): Int {
+        val dp = Array(a.length + 1) { IntArray(b.length + 1) }
+        for (i in 0..a.length) dp[i][0] = i
+        for (j in 0..b.length) dp[0][j] = j
+        for (i in 1..a.length) {
+            for (j in 1..b.length) {
+                val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+                dp[i][j] = minOf(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
+            }
+        }
+        return dp[a.length][b.length]
+    }
+
     private fun matchScore(targetRaw: String, queryVariants: List<String>): Int {
         val targetLower = targetRaw.lowercase()
         val targetRoman = teluguToEnglish(targetLower)
         val targetClean = targetRoman.replace(Regex("[^a-z0-9 ]"), " ").trim().replace(Regex("\\s+"), " ")
+        val targetJoined = targetClean.replace(" ", "")
         val targetSimple = simplifyPhonetic(targetClean)
         val targetWords = targetClean.split(" ").filter { it.isNotBlank() }
+        val targetJoinedSkel = consonantSkeleton(targetJoined)
 
         var bestScore = 0
         for (variant in queryVariants) {
-            val vClean = variant.lowercase().trim()
+            val vClean = variant.lowercase().replace(Regex("[^a-z0-9 ]"), " ").trim().replace(Regex("\\s+"), " ")
+            if (vClean.isBlank()) continue
+            val vJoined = vClean.replace(" ", "")
             val vSimple = simplifyPhonetic(vClean)
+            val vJoinedSkel = consonantSkeleton(vJoined)
 
-            if (targetClean == vClean || targetSimple == vSimple) {
+            // 3 = Exact whole name match
+            if (targetClean == vClean || targetJoined == vJoined || targetSimple == vSimple) {
                 return 3
             }
 
-            if (targetWords.any { it == vClean || simplifyPhonetic(it) == vSimple }) {
+            // 2 = Exact whole word match or exact joined consonant skeleton (e.g. Free Fire == ఫ్రీ ఫైర్)
+            if (targetWords.any { it == vClean || simplifyPhonetic(it) == vSimple } ||
+                (vJoinedSkel.length >= 3 && targetJoinedSkel == vJoinedSkel)
+            ) {
                 bestScore = maxOf(bestScore, 2)
                 continue
             }
 
-            if (targetLower.contains(vClean) ||
+            // 1 = Substring match
+            if (targetLower.contains(variant.lowercase()) ||
                 targetRoman.contains(vClean) ||
+                targetJoined.contains(vJoined) ||
                 (vSimple.length >= 2 && targetSimple.contains(vSimple))
             ) {
                 bestScore = maxOf(bestScore, 1)
                 continue
             }
 
-            val vWords = vClean.split(Regex("[^a-z0-9]+")).filter { it.length >= 3 }
+            // 1 = Word-level consonant skeleton match
+            val vWords = vClean.split(" ").filter { it.length >= 3 }
             if (vWords.isNotEmpty() && vWords.all { vw ->
                     val vSkel = consonantSkeleton(vw)
                     vSkel.length >= 3 && targetWords.any { tw ->
@@ -235,6 +261,15 @@ object CommandHelper {
                 }
             ) {
                 bestScore = maxOf(bestScore, 1)
+                continue
+            }
+
+            // 1 = Close spelling (Levenshtein distance <= 1 for 5+ chars)
+            if (vJoined.length >= 5 && targetJoined.length >= 5) {
+                val maxDist = if (vJoined.length >= 8) 2 else 1
+                if (editDistance(targetJoined, vJoined) <= maxDist) {
+                    bestScore = maxOf(bestScore, 1)
+                }
             }
         }
         return bestScore
@@ -411,6 +446,10 @@ object CommandHelper {
             "ఫైల్స్" to "files",
             "ప్లే స్టోర్" to "play store",
             "గూగుల్" to "google",
+            "జెమిని" to "gemini",
+            "చాట్ జిపిటి" to "chatgpt",
+            "చాట్‌జీపీటీ" to "chatgpt",
+            "ఫ్రీ ఫైర్" to "free fire",
             "నోట్స్" to "notes",
             "రికార్డర్" to "recorder",
             "ఎయిర్‌టెల్" to "airtel",
