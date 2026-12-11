@@ -87,6 +87,9 @@ fun AiraScreen() {
 
     val chatMessages = remember { mutableStateListOf<ChatTurn>() }
     var activeAlert by remember { mutableStateOf<AiraAlert?>(null) }
+    var showCrisisCard by remember { mutableStateOf(false) }
+    var showLonelyCard by remember { mutableStateOf(false) }
+    var aiChatCount by remember { mutableIntStateOf(0) }
 
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
     var pendingPrompt by remember { mutableStateOf("") }
@@ -106,21 +109,38 @@ fun AiraScreen() {
                 engine?.language = Locale("te", "IN")
                 val voices = engine?.voices?.filter {
                     it.locale.language == "te"
-                }?.sortedBy { it.name } ?: emptyList()
+                }?.sortedByDescending { it.quality } ?: emptyList()
                 teluguVoices = voices
+                if (voices.isNotEmpty()) {
+                    engine?.voice = voices.first()
+                }
                 ttsReady = true
             }
         }
         engine
     }
 
-    fun speak(text: String, addToChat: Boolean = false) {
+    fun speak(text: String, addToChat: Boolean = false, mood: UserMood = UserMood.CALM) {
         statusText = text
         if (addToChat) {
             chatMessages.add(ChatTurn(isUser = false, text = text))
             if (chatMessages.size > 12) chatMessages.removeAt(0)
         }
         if (ttsReady) {
+            when (mood) {
+                UserMood.SAD, UserMood.LONELY -> {
+                    tts.setSpeechRate(0.85f)
+                    tts.setPitch(0.95f)
+                }
+                UserMood.HAPPY -> {
+                    tts.setSpeechRate(1.02f)
+                    tts.setPitch(1.04f)
+                }
+                UserMood.CALM -> {
+                    tts.setSpeechRate(0.95f)
+                    tts.setPitch(1.0f)
+                }
+            }
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
         }
     }
@@ -143,7 +163,7 @@ fun AiraScreen() {
             countdownSeconds = 0
             pendingAction = null
             if (act != null) {
-                executePendingAction(context, act, ::speak)
+                executePendingAction(context, act) { msg, add -> speak(msg, add) }
             }
         }
     }
@@ -176,8 +196,22 @@ fun AiraScreen() {
         pendingAction = null
         isCountingDown = false
         disambiguationContacts = emptyList()
+        showCrisisCard = false
+        showLonelyCard = false
+
+        val detectedMood = AiraSafety.detectMood(rawText)
 
         when (val cmd = CommandHelper.parse(rawText)) {
+            is VoiceCommand.CrisisSupport -> {
+                showCrisisCard = true
+                AiraSafety.logActivity("సహాయ కార్డ్ (Tele MANAS 14416) చూపించాను")
+                speak(
+                    "మీరు ఇప్పుడు చాలా కష్టమైన సమయంలో ఉన్నారని నాకు అర్థం అవుతోంది. దయచేసి ఒంటరిగా ఉండకండి — క్రింద ఉన్న బటన్‌తో Tele MANAS లేదా మీ కుటుంబ సభ్యులతో మాట్లాడండి.",
+                    addToChat = true,
+                    mood = UserMood.SAD
+                )
+            }
+
             is VoiceCommand.EmergencySos -> {
                 val sosList = AiraSafety.getSosNumbers(context)
                 if (sosList.isEmpty()) {
@@ -199,12 +233,13 @@ fun AiraScreen() {
             is VoiceCommand.HealthMoneyGuard -> {
                 speak(
                     "ఆరోగ్యం లేదా డబ్బు విషయాల్లో నేను సలహా ఇవ్వలేను. దయచేసి డాక్టర్ లేదా కుటుంబ సభ్యులను అడగండి.",
-                    addToChat = true
+                    addToChat = true,
+                    mood = detectedMood
                 )
             }
 
             is VoiceCommand.Torch -> {
-                toggleTorch(context, cmd.turnOn) { speak(it, false) }
+                toggleTorch(context, cmd.turnOn) { speak(it) }
                 AiraSafety.logActivity(if (cmd.turnOn) "టార్చ్ ఆన్ చేశాను" else "టార్చ్ ఆఫ్ చేశాను")
             }
 
@@ -319,27 +354,47 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.OpenApp -> {
-                openAppSafely(context, cmd.appQuery, safeModeEnabled) { speak(it, false) }
+                openAppSafely(context, cmd.appQuery, safeModeEnabled) { speak(it) }
             }
 
             is VoiceCommand.Unknown -> {
+                if (detectedMood == UserMood.LONELY) {
+                    showLonelyCard = true
+                }
                 if (!onlineAiEnabled) {
-                    speak(
-                        "ఇది ఫోన్ కమాండ్ కాదు. సాధారణ ప్రశ్నలు అడగాలంటే పైన Online AI ఆన్ చేయండి.",
-                        addToChat = true
-                    )
+                    if (detectedMood == UserMood.LONELY) {
+                        speak(
+                            "మీరు ఒంటరిగా ఫీల్ అవుతున్నారని తెలుస్తోంది. మీ కుటుంబ సభ్యులు లేదా స్నేహితులకు కాల్ చేద్దామా?",
+                            addToChat = true,
+                            mood = UserMood.LONELY
+                        )
+                    } else {
+                        speak(
+                            "ఇది ఫోన్ కమాండ్ కాదు. సాధారణ ప్రశ్నలు అడగాలంటే పైన Online AI ఆన్ చేయండి.",
+                            addToChat = true
+                        )
+                    }
                 } else {
                     isThinkingAi = true
                     statusText = "ఆలోచిస్తున్నాను..."
                     scope.launch {
-                        val result = AiChatHelper.askGemini(cmd.rawText, chatMessages.dropLast(1))
+                        val result = AiChatHelper.askGemini(
+                            question = cmd.rawText,
+                            recentTurns = chatMessages.dropLast(1),
+                            kidsMode = safeModeEnabled,
+                            mood = detectedMood
+                        )
                         isThinkingAi = false
                         when (result) {
                             is AiResult.Success -> {
+                                aiChatCount++
                                 AiraSafety.logActivity("AI ప్రశ్న: ${cmd.rawText.take(25)}")
-                                speak(result.reply, addToChat = true)
+                                val extraBreak = if (aiChatCount % 8 == 0) {
+                                    " మనం చాలాసేపు మాట్లాడుకున్నాం, కాసేపు విశ్రాంతి తీసుకోండి లేదా బయట తిరిగి రండి."
+                                } else ""
+                                speak(result.reply + extraBreak, addToChat = true, mood = detectedMood)
                             }
-                            is AiResult.Error -> speak(result.message, addToChat = true)
+                            is AiResult.Error -> speak(result.message, addToChat = true, mood = detectedMood)
                         }
                     }
                 }
@@ -459,6 +514,62 @@ fun AiraScreen() {
 
             TextButton(onClick = { showFeedbackDialog = true }) {
                 Text("💬 సమస్య", fontSize = 12.sp)
+            }
+        }
+
+        // Crisis Care Card (Tele MANAS 14416 / 112 / Family)
+        if (showCrisisCard) {
+            Card(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Text("💛 మీరు ఒంటరిగా లేరు — సహాయం అందుబాటులో ఉంది", fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    Button(
+                        onClick = {
+                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", "14416", null)))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("📞 Tele MANAS (14416) - 24/7 ఉచిత సహాయం") }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = {
+                            context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", "112", null)))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("🆘 Emergency (112)") }
+                    val sosFirst = AiraSafety.getSosNumbers(context).firstOrNull()
+                    if (sosFirst != null) {
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = {
+                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", sosFirst, null)))
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("👨‍👩‍👧 ఫ్యామిలీకి కాల్ చేయండి") }
+                    }
+                }
+            }
+        }
+
+        // Lonely Friendship Card
+        if (showLonelyCard) {
+            Card(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Text("👨‍👩‍👧 మీ కుటుంబ సభ్యులతో మాట్లాడితే బాగుంటుందేమో!", fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.height(6.dp))
+                    val sosFirst = AiraSafety.getSosNumbers(context).firstOrNull()
+                    Button(onClick = {
+                        showLonelyCard = false
+                        val intent = if (sosFirst != null) {
+                            Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", sosFirst, null))
+                        } else {
+                            Intent(Intent.ACTION_DIAL)
+                        }
+                        context.startActivity(intent)
+                    }) { Text("📞 ఫ్యామిలీకి కాల్ చేయి") }
+                }
             }
         }
 
@@ -855,7 +966,6 @@ private fun executePendingAction(
                 AiraSafety.logActivity("ఫ్యామిలీ SOS SMS ఓపెన్ చేశాను")
             }
 
-            // Also dial 112
             val uri = Uri.fromParts("tel", "112", null)
             context.startActivity(Intent(Intent.ACTION_DIAL, uri))
             speak("ఫ్యామిలీకి SOS మెసేజ్ పంపి 112 డయల్ చేస్తున్నాను.", false)
