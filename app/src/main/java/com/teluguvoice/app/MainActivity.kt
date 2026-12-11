@@ -85,6 +85,15 @@ fun TeluguVoiceScreen() {
         )
     }
 
+    var hasCallPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CALL_PHONE
+            ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
     var isListening by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Matladataniki Mic button nokkandi") }
     var spokenText by remember { mutableStateOf("Commands: Torch on, 6 ki alarm pettu, Nanna ki call cheyi, WhatsApp open cheyi, Song play cheyi") }
@@ -92,6 +101,7 @@ fun TeluguVoiceScreen() {
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
     var multipleContacts by remember { mutableStateOf<List<ContactMatch>>(emptyList()) }
     var askContactsConsentForName by remember { mutableStateOf<String?>(null) }
+    var askCallConsentContact by remember { mutableStateOf<ContactMatch?>(null) }
 
     var ttsReady by remember { mutableStateOf(false) }
     val tts = remember {
@@ -113,6 +123,12 @@ fun TeluguVoiceScreen() {
 
     fun confirmAndExecute(action: PendingAction) {
         pendingAction = null
+        if (action is PendingAction.Call && !hasCallPermission) {
+            askCallConsentContact = action.contact
+            statusText = "Direct call cheyadaniki Phone Call permission kavali."
+            speakTelugu("డైరెక్ట్ కాల్ చేయడానికి ఫోన్ కాల్ పర్మిషన్ కావాలి.")
+            return
+        }
         val (displayMsg, speechMsg) = CommandHelper.executeAction(context, action)
         statusText = displayMsg
         speakTelugu(speechMsg)
@@ -158,6 +174,19 @@ fun TeluguVoiceScreen() {
         }
     }
 
+    val callPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCallPermission = granted
+        val contact = askCallConsentContact
+        askCallConsentContact = null
+        if (contact != null) {
+            val (displayMsg, speechMsg) = CommandHelper.makeCall(context, contact, forceDialer = !granted)
+            statusText = displayMsg
+            speakTelugu(speechMsg)
+        }
+    }
+
     val speechRecognizer = remember {
         SpeechRecognizer.createSpeechRecognizer(context)
     }
@@ -181,6 +210,7 @@ fun TeluguVoiceScreen() {
         pendingAction = null
         multipleContacts = emptyList()
         askContactsConsentForName = null
+        askCallConsentContact = null
 
         when (val result = CommandHelper.processAlternatives(context, alternatives, hasContactsPermission)) {
             is CommandResult.ConfirmAction -> {
@@ -372,6 +402,45 @@ fun TeluguVoiceScreen() {
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Button(onClick = {
                                     contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                                }) {
+                                    Text("Permission Ivvandi")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // DPDP Consent Card for Direct Call
+                askCallConsentContact?.let { contact ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Phone Call Permission Enduku Kavali?",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 16.sp
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Meeru 'Sare' annaka direct ga call cheyadaniki maatrame Call permission vadatamu. Mee call history ekkada store cheyyamu.",
+                                fontSize = 14.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row {
+                                OutlinedButton(onClick = {
+                                    askCallConsentContact = null
+                                    val (d, s) = CommandHelper.makeCall(context, contact, forceDialer = true)
+                                    statusText = d
+                                    speakTelugu(s)
+                                }) {
+                                    Text("Dialer Open Cheyi")
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Button(onClick = {
+                                    callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
                                 }) {
                                     Text("Permission Ivvandi")
                                 }
