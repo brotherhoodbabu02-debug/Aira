@@ -79,6 +79,10 @@ sealed class CommandResult {
 
 object CommandHelper {
 
+    private val whatsAppKeywords = listOf(
+        "whatsapp", "whats app", "వాట్సాప్", "వాట్స్అప్", "వాట్సఅప్", "వాట్సప్", "వాట్స్ యాప్"
+    )
+
     fun hasNotificationPermission(context: Context): Boolean {
         return NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
     }
@@ -156,9 +160,10 @@ object CommandHelper {
             return parseAlarmCommand(lower)
         }
 
-        // 3. Send WhatsApp Message
-        if (containsAny(lower, listOf("whatsapp", "వాట్సాప్")) &&
-            containsAny(lower, listOf("send", "pampu", "పంపు", "పెట్టు", "చెప్పు", "cheppu", "message", "మెసేజ్"))
+        // 3. Send WhatsApp Message (supports all Telugu spellings of WhatsApp)
+        val hasWhatsApp = containsAny(lower, whatsAppKeywords) || teluguToEnglish(lower).contains("vatsap")
+        if (hasWhatsApp &&
+            containsAny(lower, listOf("send", "pampu", "పంపు", "పంపించు", "పెట్టు", "చెప్పు", "cheppu", "message", "మెసేజ్"))
         ) {
             return handleWhatsAppCommand(context, text, hasContactsPermission)
         }
@@ -203,7 +208,6 @@ object CommandHelper {
             return searchContactForCall(context, nameQuery)
         }
 
-        // Point 3: Clear "Naku teliyadu" when unclear
         return CommandResult.Error(
             "Naku teliyadu. Torch, Alarm, Call, Open App, Message, WhatsApp, leda Help ani cheppandi.",
             "నాకు తెలియదు. మళ్ళీ స్పష్టంగా చెప్పండి."
@@ -225,7 +229,7 @@ object CommandHelper {
     }
 
     private fun parseWhatsAppParts(text: String): Pair<String, String> {
-        val splitKeywords = listOf("పంపు", "పెట్టు", "చెప్పు", "pampu", "send", "cheppu", "message", "మెసేజ్")
+        val splitKeywords = listOf("పంపించు", "పంపు", "పెట్టు", "చెప్పు", "pampu", "send", "cheppu")
         var splitIndex = -1
         var matchedWordLen = 0
         val lower = text.lowercase()
@@ -240,8 +244,13 @@ object CommandHelper {
 
         if (splitIndex == -1) return Pair("", "")
 
-        val beforePart = text.substring(0, splitIndex)
-            .replace(Regex("(?i)whatsapp|వాట్సాప్"), " ")
+        var beforePart = text.substring(0, splitIndex)
+        for (wa in whatsAppKeywords) {
+            beforePart = beforePart.replace(wa, " ", ignoreCase = true)
+        }
+        beforePart = beforePart
+            .replace("మెసేజ్", " ")
+            .replace("message", " ", ignoreCase = true)
             .trim()
         val nameQuery = extractNameForCall(beforePart)
 
@@ -686,6 +695,8 @@ object CommandHelper {
     private fun findAppToOpen(context: Context, lower: String, kidsSafeMode: Boolean): CommandResult {
         val aliases = mapOf(
             "వాట్సాప్" to "whatsapp",
+            "వాట్స్అప్" to "whatsapp",
+            "వాట్సఅప్" to "whatsapp",
             "యూట్యూబ్" to "youtube",
             "ఇన్‌స్టాగ్రామ్" to "instagram",
             "ఇంస్టాగ్రామ్" to "instagram",
@@ -745,7 +756,6 @@ object CommandHelper {
             }
         }
 
-        // Point 4: Block Play Store / Payment apps in Kids Safe Mode
         val blockedInSafeMode = listOf("play store", "vending", "phonepe", "gpay", "paytm", "bhim", "tez")
         if (kidsSafeMode && blockedInSafeMode.any { cleaned.contains(it) }) {
             return CommandResult.Error(
