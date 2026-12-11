@@ -15,15 +15,70 @@ data class ContactMatch(
     val phoneNumber: String
 )
 
+sealed class PendingAction(val confirmSpeech: String, val confirmDisplay: String) {
+    class Torch(val turnOn: Boolean) : PendingAction(
+        confirmSpeech = if (turnOn) "టార్చ్ ఆన్ చేస్తున్నా, సరేనా?" else "టార్చ్ ఆఫ్ చేస్తున్నా, సరేనా?",
+        confirmDisplay = if (turnOn) "Torch ON chestunna, sare na?" else "Torch OFF chestunna, sare na?"
+    )
+
+    class Alarm(val hour: Int, val minute: Int) : PendingAction(
+        confirmSpeech = "$hour గంటల ${if (minute > 0) "$minute నిమిషాలకు" else ""} అలారం పెడుతున్నా, సరేనా?",
+        confirmDisplay = "$hour:${minute.toString().padStart(2, '0')} ki alarm pedutunna, sare na?"
+    )
+
+    class OpenApp(val label: String, val packageName: String) : PendingAction(
+        confirmSpeech = "$label ఓపెన్ చేస్తున్నా, సరేనా?",
+        confirmDisplay = "$label open chestunna, sare na?"
+    )
+
+    class PlaySong(val query: String) : PendingAction(
+        confirmSpeech = "$query పాట పెడుతున్నా, సరేనా?",
+        confirmDisplay = "'$query' paata pedutunna, sare na?"
+    )
+
+    class Call(val contact: ContactMatch) : PendingAction(
+        confirmSpeech = "${contact.name} కి కాల్ చేస్తున్నా, సరేనా?",
+        confirmDisplay = "${contact.name} (${contact.phoneNumber}) ki call chestunna, sare na?"
+    )
+}
+
 sealed class CommandResult {
-    data class Success(val message: String) : CommandResult()
+    data class ConfirmAction(val action: PendingAction) : CommandResult()
     data class NeedContactsPermission(val queryName: String) : CommandResult()
-    data class ConfirmCall(val contact: ContactMatch) : CommandResult()
     data class MultipleContacts(val matches: List<ContactMatch>) : CommandResult()
-    data class Error(val message: String) : CommandResult()
+    data class Error(val message: String, val speakText: String) : CommandResult()
 }
 
 object CommandHelper {
+
+    fun isConfirmationYes(text: String): Boolean {
+        val lower = text.lowercase()
+        val yesWords = listOf("సరే", "అవును", "ఓకే", "చెయ్యి", "చేయి", "పెట్టు", "sare", "avunu", "yes", "ok", "okay", "cheyi", "cheyyi")
+        return yesWords.any { lower.contains(it) }
+    }
+
+    fun isConfirmationNo(text: String): Boolean {
+        val lower = text.lowercase()
+        val noWords = listOf("వద్దు", "కాదు", "ఆపు", "క్యాన్సిల్", "vaddu", "kaadu", "no", "cancel", "stop")
+        return noWords.any { lower.contains(it) }
+    }
+
+    fun processAlternatives(context: Context, alternatives: List<String>, hasContactsPermission: Boolean): CommandResult {
+        var lastError: CommandResult? = null
+        for (candidate in alternatives.take(5)) {
+            val res = processCommand(context, candidate, hasContactsPermission)
+            if (res !is CommandResult.Error) {
+                return res
+            }
+            if (lastError == null) {
+                lastError = res
+            }
+        }
+        return lastError ?: CommandResult.Error(
+            "Ee command naaku ardham kaledu.",
+            "ఈ కమాండ్ నాకు అర్థం కాలేదు. మళ్ళీ చెప్పండి."
+        )
+    }
 
     fun processCommand(context: Context, spokenText: String, hasContactsPermission: Boolean): CommandResult {
         val text = spokenText.trim()
@@ -31,33 +86,34 @@ object CommandHelper {
 
         // 1. Torch ON / OFF
         if (containsAny(lower, listOf("torch", "flash", "light", "టార్చ్", "లైట్", "ఫ్లాష్"))) {
-            return if (containsAny(lower, listOf("off", "ఆఫ్", "ఆపు", "bandh", "బంద్"))) {
-                setTorch(context, false)
-            } else {
-                setTorch(context, true)
-            }
+            val turnOn = !containsAny(lower, listOf("off", "ఆఫ్", "ఆపు", "bandh", "బంద్"))
+            return CommandResult.ConfirmAction(PendingAction.Torch(turnOn))
         }
 
         // 2. Set Alarm
         if (containsAny(lower, listOf("alarm", "అలారం"))) {
-            return setAlarmFromText(context, lower)
+            return parseAlarmCommand(lower)
         }
 
         // 3. Open an App (check BEFORE Call)
         if (containsAny(lower, listOf("open", "ఓపెన్", "తెరువు", "start"))) {
-            return openApp(context, lower)
+            return findAppToOpen(context, lower)
         }
 
         // 4. Play a Song
         if (containsAny(lower, listOf("song", "music", "paata", "పాట", "పాటలు", "మ్యూజిక్", "play"))) {
-            return playSong(context, text)
+            val songQuery = extractSongQuery(text)
+            return CommandResult.ConfirmAction(PendingAction.PlaySong(songQuery))
         }
 
         // 5. Call a Contact
         if (containsAny(lower, listOf("call", "కాల్", "ఫోన్", "phone"))) {
             val nameQuery = extractNameForCall(text)
             if (nameQuery.isBlank()) {
-                return CommandResult.Error("Evariki call cheyalo peru sarigga vinapadaledu. Malli cheppandi.")
+                return CommandResult.Error(
+                    "Evariki call cheyalo peru sarigga vinapadaledu.",
+                    "ఎవరికి కాల్ చేయాలో పేరు సరిగ్గా వినపడలేదు. మళ్ళీ చెప్పండి."
+                )
             }
             if (!hasContactsPermission) {
                 return CommandResult.NeedContactsPermission(nameQuery)
@@ -65,14 +121,31 @@ object CommandHelper {
             return searchContactForCall(context, nameQuery)
         }
 
-        return CommandResult.Error("Ee command naaku ardham kaledu. Torch, Alarm, Call, Open App, leda Song ani cheppandi.")
+        return CommandResult.Error(
+            "Ee command naaku ardham kaledu. Torch, Alarm, Call, Open App, leda Song ani cheppandi.",
+            "ఈ కమాండ్ నాకు అర్థం కాలేదు. మళ్ళీ చెప్పండి."
+        )
+    }
+
+    fun executeAction(context: Context, action: PendingAction): Pair<String, String> {
+        return when (action) {
+            is PendingAction.Torch -> setTorch(context, action.turnOn)
+            is PendingAction.Alarm -> startAlarm(context, action.hour, action.minute)
+            is PendingAction.OpenApp -> launchApp(context, action.label, action.packageName)
+            is PendingAction.PlaySong -> startSong(context, action.query)
+            is PendingAction.Call -> {
+                val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${action.contact.phoneNumber}"))
+                context.startActivity(intent)
+                Pair("${action.contact.name} ki dialer open chesanu.", "${action.contact.name} కి డయలర్ ఓపెన్ చేశాను.")
+            }
+        }
     }
 
     private fun containsAny(text: String, keywords: List<String>): Boolean {
         return keywords.any { text.contains(it) }
     }
 
-    private fun setTorch(context: Context, turnOn: Boolean): CommandResult {
+    private fun setTorch(context: Context, turnOn: Boolean): Pair<String, String> {
         return try {
             val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
             var foundFlash = false
@@ -86,18 +159,18 @@ object CommandHelper {
                 }
             }
             if (!foundFlash) {
-                CommandResult.Error("Ee phone lo flash light kanipinchaledu.")
+                Pair("Ee phone lo flash light ledu.", "ఈ ఫోన్ లో ఫ్లాష్ లైట్ లేదు.")
             } else if (turnOn) {
-                CommandResult.Success("Torch ON chesanu.")
+                Pair("Torch ON chesanu.", "టార్చ్ ఆన్ చేశాను.")
             } else {
-                CommandResult.Success("Torch OFF chesanu.")
+                Pair("Torch OFF chesanu.", "టార్చ్ ఆఫ్ చేశాను.")
             }
         } catch (e: Exception) {
-            CommandResult.Error("Torch marchadam lo error vachindi: ${e.message}")
+            Pair("Torch error: ${e.message}", "టార్చ్ ఆన్ చేయడంలో సమస్య వచ్చింది.")
         }
     }
 
-    private fun setAlarmFromText(context: Context, lower: String): CommandResult {
+    private fun parseAlarmCommand(lower: String): CommandResult {
         val numberRegex = Regex("""(\d{1,2})(?::(\d{2}))?""")
         val match = numberRegex.find(lower)
 
@@ -109,7 +182,10 @@ object CommandHelper {
         }
 
         if (hour == null || hour !in 0..23 || minute !in 0..59) {
-            return CommandResult.Error("Enni gantalaku alarm pettalo sarigga cheppandi (udaharana: 6 ki alarm pettu).")
+            return CommandResult.Error(
+                "Enni gantalaku alarm pettalo sarigga cheppandi.",
+                "ఎన్ని గంటలకు అలారం పెట్టాలో సరిగ్గా చెప్పండి."
+            )
         }
 
         if (containsAny(lower, listOf("pm", "సాయంత్రం", "రాత్రి", "sayantram", "ratri")) && hour in 1..11) {
@@ -118,6 +194,10 @@ object CommandHelper {
             hour = 0
         }
 
+        return CommandResult.ConfirmAction(PendingAction.Alarm(hour, minute))
+    }
+
+    private fun startAlarm(context: Context, hour: Int, minute: Int): Pair<String, String> {
         return try {
             val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
                 putExtra(AlarmClock.EXTRA_HOUR, hour)
@@ -127,9 +207,9 @@ object CommandHelper {
             }
             context.startActivity(intent)
             val formattedMin = minute.toString().padStart(2, '0')
-            CommandResult.Success("$hour:$formattedMin ki Alarm screen open chesanu.")
+            Pair("$hour:$formattedMin ki Alarm screen open chesanu.", "అలారం సెట్ చేశాను.")
         } catch (e: Exception) {
-            CommandResult.Error("Alarm app open cheyadam kudaraledu.")
+            Pair("Alarm app open kaledu.", "అలారం యాప్ ఓపెన్ కాలేదు.")
         }
     }
 
@@ -227,12 +307,10 @@ object CommandHelper {
             val vSimple = simplifyPhonetic(vClean)
             val vJoinedSkel = consonantSkeleton(vJoined)
 
-            // 3 = Exact whole name match
             if (targetClean == vClean || targetJoined == vJoined || targetSimple == vSimple) {
                 return 3
             }
 
-            // 2 = Exact whole word match or exact joined consonant skeleton (e.g. Free Fire == ఫ్రీ ఫైర్)
             if (targetWords.any { it == vClean || simplifyPhonetic(it) == vSimple } ||
                 (vJoinedSkel.length >= 3 && targetJoinedSkel == vJoinedSkel)
             ) {
@@ -240,7 +318,6 @@ object CommandHelper {
                 continue
             }
 
-            // 1 = Substring match
             if (targetLower.contains(variant.lowercase()) ||
                 targetRoman.contains(vClean) ||
                 targetJoined.contains(vJoined) ||
@@ -250,7 +327,6 @@ object CommandHelper {
                 continue
             }
 
-            // 1 = Word-level consonant skeleton match
             val vWords = vClean.split(" ").filter { it.length >= 3 }
             if (vWords.isNotEmpty() && vWords.all { vw ->
                     val vSkel = consonantSkeleton(vw)
@@ -264,7 +340,6 @@ object CommandHelper {
                 continue
             }
 
-            // 1 = Close spelling (Levenshtein distance <= 1 for 5+ chars)
             if (vJoined.length >= 5 && targetJoined.length >= 5) {
                 val maxDist = if (vJoined.length >= 8) 2 else 1
                 if (editDistance(targetJoined, vJoined) <= maxDist) {
@@ -299,7 +374,7 @@ object CommandHelper {
                 }
             }
         } catch (e: Exception) {
-            return CommandResult.Error("Contacts chudadam lo error: ${e.message}")
+            return CommandResult.Error("Contacts error: ${e.message}", "కాంటాక్ట్స్ చూడటంలో సమస్య వచ్చింది.")
         }
 
         val searchVariants = buildSearchVariants(queryName)
@@ -310,7 +385,8 @@ object CommandHelper {
 
         if (scoredMatches.isEmpty()) {
             return CommandResult.Error(
-                "'$queryName' dorakaledu (Contacts: ${allContacts.size}, Tried: ${searchVariants.joinToString("/")})"
+                "'$queryName' ane peru tho contact dorakaledu.",
+                "$queryName అనే పేరుతో కాంటాక్ట్ దొరకలేదు."
             )
         }
 
@@ -322,7 +398,7 @@ object CommandHelper {
         }
 
         return when {
-            finalMatches.size == 1 -> CommandResult.ConfirmCall(finalMatches[0])
+            finalMatches.size == 1 -> CommandResult.ConfirmAction(PendingAction.Call(finalMatches[0]))
             else -> CommandResult.MultipleContacts(finalMatches.take(5))
         }
     }
@@ -406,12 +482,7 @@ object CommandHelper {
         return sb.toString().trim()
     }
 
-    fun dialNumber(context: Context, phoneNumber: String) {
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phoneNumber"))
-        context.startActivity(intent)
-    }
-
-    private fun openApp(context: Context, lower: String): CommandResult {
+    private fun findAppToOpen(context: Context, lower: String): CommandResult {
         val aliases = mapOf(
             "వాట్సాప్" to "whatsapp",
             "యూట్యూబ్" to "youtube",
@@ -492,16 +563,25 @@ object CommandHelper {
 
         if (matchedApp != null) {
             val pkg = matchedApp.first.activityInfo.packageName
-            val launchIntent = pm.getLaunchIntentForPackage(pkg)
-            if (launchIntent != null) {
-                context.startActivity(launchIntent)
-                return CommandResult.Success("${matchedApp.second} open chestunnanu.")
-            }
+            return CommandResult.ConfirmAction(PendingAction.OpenApp(matchedApp.second, pkg))
         }
-        return CommandResult.Error("'$cleaned' dorakaledu (Apps found: ${apps.size})")
+        return CommandResult.Error(
+            "'$cleaned' app dorakaledu.",
+            "$cleaned యాప్ మీ ఫోన్ లో దొరకలేదు."
+        )
     }
 
-    private fun playSong(context: Context, text: String): CommandResult {
+    private fun launchApp(context: Context, label: String, pkg: String): Pair<String, String> {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(pkg)
+        return if (launchIntent != null) {
+            context.startActivity(launchIntent)
+            Pair("$label open chestunnanu.", "$label ఓపెన్ చేస్తున్నాను.")
+        } else {
+            Pair("$label open cheyadam kudaraledu.", "$label ఓపెన్ చేయడం కుదరలేదు.")
+        }
+    }
+
+    private fun extractSongQuery(text: String): String {
         var songQuery = text
         songQuery = songQuery.replace(Regex("\\b(play|song|music|paata|cheyyi|cheyi|chey)\\b", RegexOption.IGNORE_CASE), " ")
         val removeWords = listOf("పెట్టు", "పాట", "పాటలు", "మ్యూజిక్", "వేయి", "చెయ్యి", "చేయి", "చెయ్")
@@ -509,23 +589,23 @@ object CommandHelper {
             songQuery = songQuery.replace(w, " ", ignoreCase = true)
         }
         songQuery = songQuery.trim()
-        if (songQuery.isBlank()) {
-            songQuery = "Telugu songs"
-        }
+        return songQuery.ifBlank { "Telugu songs" }
+    }
 
+    private fun startSong(context: Context, songQuery: String): Pair<String, String> {
         return try {
             val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
                 putExtra(SearchManager.QUERY, songQuery)
             }
             context.startActivity(intent)
-            CommandResult.Success("'$songQuery' play chestunnanu.")
+            Pair("'$songQuery' play chestunnanu.", "$songQuery పాట పెడుతున్నాను.")
         } catch (e: Exception) {
             val ytIntent = Intent(
                 Intent.ACTION_VIEW,
                 Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(songQuery)}")
             )
             context.startActivity(ytIntent)
-            CommandResult.Success("YouTube lo '$songQuery' search chestunnanu.")
+            Pair("YouTube lo '$songQuery' search chestunnanu.", "యూట్యూబ్ లో $songQuery వెతుకుతున్నాను.")
         }
     }
 }
