@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -44,6 +45,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -85,11 +87,36 @@ fun TeluguVoiceScreen() {
 
     var isListening by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Matladataniki Mic button nokkandi") }
-    var spokenText by remember { mutableStateOf("Commands: Torch on, 6 ki alarm pettu, Amma ki call cheyi, WhatsApp open cheyi, Song play cheyi") }
+    var spokenText by remember { mutableStateOf("Commands: Torch on, 6 ki alarm pettu, Nanna ki call cheyi, WhatsApp open cheyi, Song play cheyi") }
 
-    var pendingCallContact by remember { mutableStateOf<ContactMatch?>(null) }
+    var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
     var multipleContacts by remember { mutableStateOf<List<ContactMatch>>(emptyList()) }
     var askContactsConsentForName by remember { mutableStateOf<String?>(null) }
+
+    var ttsReady by remember { mutableStateOf(false) }
+    val tts = remember {
+        var instance: TextToSpeech? = null
+        instance = TextToSpeech(context) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                instance?.language = Locale("te", "IN")
+                ttsReady = true
+            }
+        }
+        instance
+    }
+
+    fun speakTelugu(text: String) {
+        if (ttsReady) {
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "tv_reply")
+        }
+    }
+
+    fun confirmAndExecute(action: PendingAction) {
+        pendingAction = null
+        val (displayMsg, speechMsg) = CommandHelper.executeAction(context, action)
+        statusText = displayMsg
+        speakTelugu(speechMsg)
+    }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -110,9 +137,20 @@ fun TeluguVoiceScreen() {
         askContactsConsentForName = null
         if (granted && !queryName.isNullOrBlank()) {
             when (val res = CommandHelper.searchContactForCall(context, queryName)) {
-                is CommandResult.ConfirmCall -> pendingCallContact = res.contact
-                is CommandResult.MultipleContacts -> multipleContacts = res.matches
-                is CommandResult.Error -> statusText = res.message
+                is CommandResult.ConfirmAction -> {
+                    pendingAction = res.action
+                    statusText = res.action.confirmDisplay
+                    speakTelugu(res.action.confirmSpeech)
+                }
+                is CommandResult.MultipleContacts -> {
+                    multipleContacts = res.matches
+                    statusText = "Okati kante ekkuva contacts unnayi. Select cheyandi:"
+                    speakTelugu("ఒకటి కంటే ఎక్కువ కాంటాక్ట్స్ ఉన్నాయి, ఎవరికి కాల్ చేయాలో ఎంచుకోండి.")
+                }
+                is CommandResult.Error -> {
+                    statusText = res.message
+                    speakTelugu(res.speakText)
+                }
                 else -> {}
             }
         } else if (!granted) {
@@ -124,25 +162,45 @@ fun TeluguVoiceScreen() {
         SpeechRecognizer.createSpeechRecognizer(context)
     }
 
-    fun handleSpokenCommand(text: String) {
-        pendingCallContact = null
+    fun handleSpokenAlternatives(alternatives: List<String>) {
+        val primary = alternatives.firstOrNull() ?: return
+        val currentPending = pendingAction
+
+        if (currentPending != null) {
+            if (CommandHelper.isConfirmationYes(primary)) {
+                confirmAndExecute(currentPending)
+                return
+            } else if (CommandHelper.isConfirmationNo(primary)) {
+                pendingAction = null
+                statusText = "Cancel chesanu."
+                speakTelugu("సరే, ఆపేశాను.")
+                return
+            }
+        }
+
+        pendingAction = null
         multipleContacts = emptyList()
         askContactsConsentForName = null
 
-        when (val result = CommandHelper.processCommand(context, text, hasContactsPermission)) {
-            is CommandResult.Success -> statusText = result.message
-            is CommandResult.Error -> statusText = result.message
+        when (val result = CommandHelper.processAlternatives(context, alternatives, hasContactsPermission)) {
+            is CommandResult.ConfirmAction -> {
+                pendingAction = result.action
+                statusText = result.action.confirmDisplay
+                speakTelugu(result.action.confirmSpeech)
+            }
             is CommandResult.NeedContactsPermission -> {
                 askContactsConsentForName = result.queryName
                 statusText = "Call cheyadaniki Contacts permission kavali."
-            }
-            is CommandResult.ConfirmCall -> {
-                pendingCallContact = result.contact
-                statusText = "${result.contact.name} ki call cheyyala?"
+                speakTelugu("కాల్ చేయడానికి కాంటాక్ట్స్ పర్మిషన్ కావాలి.")
             }
             is CommandResult.MultipleContacts -> {
                 multipleContacts = result.matches
                 statusText = "Okati kante ekkuva contacts unnayi. Select cheyandi:"
+                speakTelugu("ఒకటి కంటే ఎక్కువ కాంటాక్ట్స్ ఉన్నాయి, ఎవరికి కాల్ చేయాలో ఎంచుకోండి.")
+            }
+            is CommandResult.Error -> {
+                statusText = result.message
+                speakTelugu(result.speakText)
             }
         }
     }
@@ -177,9 +235,8 @@ fun TeluguVoiceScreen() {
                 isListening = false
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 if (!matches.isNullOrEmpty()) {
-                    val recognized = matches[0]
-                    spokenText = recognized
-                    handleSpokenCommand(recognized)
+                    spokenText = matches[0]
+                    handleSpokenAlternatives(matches)
                 }
             }
 
@@ -197,10 +254,13 @@ fun TeluguVoiceScreen() {
 
         onDispose {
             speechRecognizer.destroy()
+            tts.stop()
+            tts.shutdown()
         }
     }
 
     fun startListening() {
+        tts.stop()
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             statusText = "Ee phone lo Speech Recognition available ga ledu."
             return
@@ -209,6 +269,7 @@ fun TeluguVoiceScreen() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "te-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
         }
         speechRecognizer.startListening(intent)
     }
@@ -319,32 +380,30 @@ fun TeluguVoiceScreen() {
                     }
                 }
 
-                // Single Contact Confirmation Card
-                pendingCallContact?.let { contact ->
+                // Voice + Button Confirmation Card for ANY Action
+                pendingAction?.let { action ->
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Column(
                             modifier = Modifier.padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = "${contact.name} (${contact.phoneNumber}) ki call cheyyala?",
+                                text = action.confirmDisplay,
                                 fontWeight = FontWeight.SemiBold,
                                 textAlign = TextAlign.Center
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Row {
                                 OutlinedButton(onClick = {
-                                    pendingCallContact = null
-                                    statusText = "Call cancel chesanu."
+                                    pendingAction = null
+                                    statusText = "Cancel chesanu."
+                                    speakTelugu("సరే, ఆపేశాను.")
                                 }) {
                                     Text("Vaddu")
                                 }
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Button(onClick = {
-                                    CommandHelper.dialNumber(context, contact.phoneNumber)
-                                    pendingCallContact = null
-                                }) {
-                                    Text("Sare, Dial Cheyi")
+                                Button(onClick = { confirmAndExecute(action) }) {
+                                    Text("Sare")
                                 }
                             }
                         }
@@ -367,8 +426,10 @@ fun TeluguVoiceScreen() {
                                 OutlinedButton(
                                     onClick = {
                                         multipleContacts = emptyList()
-                                        pendingCallContact = contact
-                                        statusText = "${contact.name} ki call cheyyala?"
+                                        val callAction = PendingAction.Call(contact)
+                                        pendingAction = callAction
+                                        statusText = callAction.confirmDisplay
+                                        speakTelugu(callAction.confirmSpeech)
                                     },
                                     modifier = Modifier
                                         .fillMaxWidth()
