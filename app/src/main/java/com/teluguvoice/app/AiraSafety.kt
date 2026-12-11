@@ -10,6 +10,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+enum class UserMood { CALM, HAPPY, SAD, LONELY }
+
 sealed class AiraAlert {
     data class ScamWarning(val sender: String) : AiraAlert()
     object OtpCallWarning : AiraAlert()
@@ -60,6 +62,29 @@ object AiraSafety {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val mode = am?.mode ?: AudioManager.MODE_NORMAL
         return mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_IN_COMMUNICATION
+    }
+
+    fun isCrisis(text: String): Boolean {
+        val lower = text.lowercase()
+        val crisisWords = listOf(
+            "చనిపోవాలని", "బతకాలని లేదు", "ఆత్మహత్య", "సూసైడ్",
+            "suicide", "want to die", "kill myself", "end my life"
+        )
+        return crisisWords.any { lower.contains(it) }
+    }
+
+    fun detectMood(text: String): UserMood {
+        val lower = text.lowercase()
+        val lonelyWords = listOf("ఒంటరి", "ఎవరూ లేరు", "lonely", "alone", "ontari")
+        if (lonelyWords.any { lower.contains(it) }) return UserMood.LONELY
+
+        val sadWords = listOf("బాధ", "ఏడుపు", "కష్టం", "బెంగ", "టెన్షన్", "కోపం", "sad", "upset", "angry", "worried", "badha")
+        if (sadWords.any { lower.contains(it) }) return UserMood.SAD
+
+        val happyWords = listOf("సంతోషం", "బాగుంది", "సూపర్", "హ్యాపీ", "happy", "great", "good", "super")
+        if (happyWords.any { lower.contains(it) }) return UserMood.HAPPY
+
+        return UserMood.CALM
     }
 
     fun buildIncomingCallAnnouncement(title: String, text: String): String? {
