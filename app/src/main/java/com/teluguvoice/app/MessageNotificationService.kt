@@ -1,6 +1,9 @@
 package com.teluguvoice.app
 
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
@@ -29,15 +32,12 @@ object MessageStore {
             return copy
         }
     }
-
-    fun count(): Int {
-        synchronized(messages) {
-            return messages.size
-        }
-    }
 }
 
 class MessageNotificationService : NotificationListenerService() {
+
+    private val channelId = "telugu_voice_active"
+    private val notifId = 1001
 
     private val messagingPackages = setOf(
         "com.whatsapp",
@@ -54,6 +54,37 @@ class MessageNotificationService : NotificationListenerService() {
         "password", "cvv", "pin ", "debited", "credited", "upi",
         "bank", "a/c", "account", "txn", "ఓటీపీ", "పాస్‌వర్డ్"
     )
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        showActiveNotification()
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(notifId)
+    }
+
+    private fun showActiveNotification() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                channelId,
+                "Telugu Voice Active Status",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            nm.createNotificationChannel(channel)
+            val notif = Notification.Builder(this, channelId)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("Telugu Voice Active")
+                .setContentText("New message reading is ON (no data saved)")
+                .setOngoing(true)
+                .build()
+            nm.notify(notifId, notif)
+        } catch (_: Exception) {
+        }
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
