@@ -1,6 +1,7 @@
 package com.teluguvoice.app
 
 sealed class VoiceCommand {
+    object CrisisSupport : VoiceCommand()
     object EmergencySos : VoiceCommand()
     object Emergency112 : VoiceCommand()
     object HealthMoneyGuard : VoiceCommand()
@@ -20,7 +21,12 @@ object CommandHelper {
         val text = rawInput.trim()
         val lower = text.lowercase()
 
-        // 1A. Family SOS ("help" 3 times / "sos" / "ఆపద" 2+ times)
+        // 0. Crisis Support (highest priority)
+        if (AiraSafety.isCrisis(text)) {
+            return VoiceCommand.CrisisSupport
+        }
+
+        // 1A. Family SOS ("help" 3 times / "sos")
         val helpCount = Regex("help|aapada|ఆపద|హెల్ప్").findAll(lower).count()
         if (lower.contains("sos") || helpCount >= 3) {
             return VoiceCommand.EmergencySos
@@ -101,7 +107,6 @@ object CommandHelper {
             }
         }
 
-        // 10. General question / Chat (only this goes to Online AI if enabled)
         return VoiceCommand.Unknown(text)
     }
 
