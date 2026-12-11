@@ -4,6 +4,6 @@
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagDefault"
     android:canRetrieveWindowContent="true"
-    android:description="Telugu Voice WhatsApp helper (stops on banking and password screens)"
+    android:description="@string/accessibility_description"
     android:notificationTimeout="150"
     android:packageNames="com.whatsapp,com.whatsapp.w4b" />
