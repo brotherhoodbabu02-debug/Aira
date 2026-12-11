@@ -25,17 +25,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -98,11 +102,18 @@ fun TeluguVoiceScreen() {
         )
     }
 
+    var kidsSafeMode by remember { mutableStateOf(false) }
+    var showFeedbackDialog by remember { mutableStateOf(false) }
+    var feedbackNote by remember { mutableStateOf("") }
+
     var isListening by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Matladataniki Mic button nokkandi") }
-    var spokenText by remember { mutableStateOf("Commands: Torch on, 6 ki alarm, Nanna ki call, WhatsApp pampu, Kotha message chaduvu") }
+    var spokenText by remember { mutableStateOf("Commands: Torch on, 6 ki alarm, Nanna ki call, WhatsApp pampu, Help (112)") }
 
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
+    var delayedAction by remember { mutableStateOf<PendingAction?>(null) }
+    var countdownSeconds by remember { mutableIntStateOf(0) }
+
     var multipleContacts by remember { mutableStateOf<List<ContactMatch>>(emptyList()) }
     var pendingWhatsAppForMultiple by remember { mutableStateOf<String?>(null) }
     var askContactsConsentForName by remember { mutableStateOf<String?>(null) }
@@ -139,8 +150,7 @@ fun TeluguVoiceScreen() {
         }
     }
 
-    fun confirmAndExecute(action: PendingAction) {
-        pendingAction = null
+    fun executeNow(action: PendingAction) {
         if (action is PendingAction.Call && !hasCallPermission) {
             askCallConsentContact = action.contact
             statusText = "Direct call cheyadaniki Phone Call permission kavali."
@@ -150,6 +160,30 @@ fun TeluguVoiceScreen() {
         val (displayMsg, speechMsg) = CommandHelper.executeAction(context, action)
         statusText = displayMsg
         speakTelugu(speechMsg)
+    }
+
+    // Point 2: 3-second Cancel countdown for Calls and WhatsApp
+    LaunchedEffect(delayedAction, countdownSeconds) {
+        val actionToRun = delayedAction ?: return@LaunchedEffect
+        if (countdownSeconds > 0) {
+            delay(1000L)
+            countdownSeconds -= 1
+        } else {
+            delayedAction = null
+            executeNow(actionToRun)
+        }
+    }
+
+    fun confirmAndExecute(action: PendingAction) {
+        pendingAction = null
+        if (action.needs3SecDelay) {
+            delayedAction = action
+            countdownSeconds = 3
+            statusText = "3 seconds lo chestunnanu... Cancel nokkochu"
+            speakTelugu("మూడు సెకన్లలో చేస్తున్నాను, కావాలంటే క్యాన్సిల్ నొక్కండి.")
+        } else {
+            executeNow(action)
+        }
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -229,6 +263,8 @@ fun TeluguVoiceScreen() {
         }
 
         pendingAction = null
+        delayedAction = null
+        countdownSeconds = 0
         multipleContacts = emptyList()
         pendingWhatsAppForMultiple = null
         askContactsConsentForName = null
@@ -236,7 +272,7 @@ fun TeluguVoiceScreen() {
         askCallConsentContact = null
         askNotificationConsent = false
 
-        when (val result = CommandHelper.processAlternatives(context, alternatives, hasContactsPermission)) {
+        when (val result = CommandHelper.processAlternatives(context, alternatives, hasContactsPermission, kidsSafeMode)) {
             is CommandResult.ConfirmAction -> {
                 pendingAction = result.action
                 statusText = result.action.confirmDisplay
@@ -252,9 +288,6 @@ fun TeluguVoiceScreen() {
                 askNotificationConsent = true
                 statusText = "Messages chadavadaniki Notification Access kavali."
                 speakTelugu("మెసేజ్‌లు చదవడానికి నోటిఫికేషన్ పర్మిషన్ కావాలి.")
-            }
-            is CommandResult.NeedAccessibilityPermission -> {
-                statusText = "Accessibility permission kavali."
             }
             is CommandResult.MultipleContacts -> {
                 multipleContacts = result.matches
@@ -338,35 +371,88 @@ fun TeluguVoiceScreen() {
         speechRecognizer.startListening(intent)
     }
 
+    // Point 7: "సమస్య చెప్పండి" (Feedback) Dialog
+    if (showFeedbackDialog) {
+        AlertDialog(
+            onDismissRequest = { showFeedbackDialog = false },
+            title = { Text("సమస్య చెప్పండి (Report Issue)") },
+            text = {
+                Column {
+                    Text("App lo em problem vachindo ikkada rayandi:", fontSize = 14.sp)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = feedbackNote,
+                        onValueChange = { feedbackNote = it },
+                        placeholder = { Text("Udaharana: Contact dorakaledu...") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, "Telugu Voice Issue:\n$feedbackNote")
+                    }
+                    context.startActivity(Intent.createChooser(shareIntent, "Share problem"))
+                    showFeedbackDialog = false
+                }) {
+                    Text("Share Cheyi")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFeedbackDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Telugu Voice",
-                fontSize = 26.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
-            TextButton(onClick = {
-                if (teluguVoices.isEmpty()) {
-                    speakTelugu("హలో, నేను తెలుగు వాయిస్.")
-                } else {
-                    currentVoiceIndex = (currentVoiceIndex + 1) % teluguVoices.size
-                    tts.voice = teluguVoices[currentVoiceIndex]
-                    statusText = "Voice ${currentVoiceIndex + 1}/${teluguVoices.size} select chesaru"
-                    speakTelugu("హలో, నేను తెలుగు వాయిస్. ఈ వాయిస్ బాగుందా?")
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Telugu Voice",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                TextButton(onClick = {
+                    if (teluguVoices.isEmpty()) {
+                        speakTelugu("హలో, నేను తెలుగు వాయిస్.")
+                    } else {
+                        currentVoiceIndex = (currentVoiceIndex + 1) % teluguVoices.size
+                        tts.voice = teluguVoices[currentVoiceIndex]
+                        statusText = "Voice ${currentVoiceIndex + 1}/${teluguVoices.size} select chesaru"
+                        speakTelugu("హలో, నేను తెలుగు వాయిస్. ఈ వాయిస్ బాగుందా?")
+                    }
+                }) {
+                    Text("🔊 Voice మార్చు")
                 }
-            }) {
-                Text("🔊 Voice మార్చు")
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                TextButton(onClick = {
+                    kidsSafeMode = !kidsSafeMode
+                    statusText = if (kidsSafeMode) "Kids Safe Mode ON chesam" else "Kids Safe Mode OFF"
+                }) {
+                    Text(if (kidsSafeMode) "👶 Safe Mode: ON" else "👶 Safe Mode: OFF")
+                }
+                TextButton(onClick = { showFeedbackDialog = true }) {
+                    Text("💬 సమస్య చెప్పండి")
+                }
             }
         }
 
@@ -405,7 +491,7 @@ fun TeluguVoiceScreen() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .padding(vertical = 16.dp),
+                    .padding(vertical = 12.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -426,7 +512,38 @@ fun TeluguVoiceScreen() {
                     )
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // 3-Second Cancel Countdown Card (Point 2)
+                if (delayedAction != null) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "$countdownSeconds seconds lo action chestunnanu...",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    delayedAction = null
+                                    countdownSeconds = 0
+                                    statusText = "Cancel chesanu!"
+                                    speakTelugu("సరే, ఆపేశాను.")
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                            ) {
+                                Text("CANCEL (ఆపు)")
+                            }
+                        }
+                    }
+                }
 
                 // DPDP Consent Card for Notification Access
                 if (askNotificationConsent) {
@@ -442,7 +559,7 @@ fun TeluguVoiceScreen() {
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Kotha WhatsApp / SMS messages chadivi vinipinchadaniki maatrame Notification Access kavali. Messages ekkada save cheyyamu, server ki pampamu, mariyu OTP/Bank messages chadavamu.",
+                                text = "Kotha WhatsApp / SMS messages chadivi vinipinchadaniki maatrame Notification Access kavali. Active ga unnappudu notification kanipistundi, ye data save/forward cheyyamu.",
                                 fontSize = 14.sp,
                                 textAlign = TextAlign.Center
                             )
@@ -600,7 +717,7 @@ fun TeluguVoiceScreen() {
                                         .fillMaxWidth()
                                         .padding(vertical = 4.dp)
                                 ) {
-                                    Text("${contact.name} - ${contact.phoneNumber}")
+                                    Text("${contact.name} (Last 4: ${contact.last4Digits()})")
                                 }
                             }
                         }
@@ -616,7 +733,7 @@ fun TeluguVoiceScreen() {
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             Button(
                 onClick = {
                     if (!hasMicPermission) {
