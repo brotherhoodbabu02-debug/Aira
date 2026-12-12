@@ -1,8 +1,10 @@
 package com.teluguvoice.app
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.location.LocationManager
@@ -83,6 +85,8 @@ fun AiraScreen() {
     var isSpeaking by remember { mutableStateOf(false) }
     var isThinkingAi by remember { mutableStateOf(false) }
     var handsFreeActive by remember { mutableStateOf(false) }
+    var micServiceStarted by remember { mutableStateOf(false) }
+    var lastSpeechTimeMs by remember { mutableLongStateOf(0L) }
 
     var safeModeEnabled by remember { mutableStateOf(true) }
     var onlineAiEnabled by remember { mutableStateOf(false) }
@@ -139,6 +143,7 @@ fun AiraScreen() {
                     override fun onDone(utteranceId: String?) {
                         mainHandler.post {
                             isSpeaking = false
+                            lastSpeechTimeMs = System.currentTimeMillis()
                             if (handsFreeActive && pendingAction == null && !isListening) {
                                 mainHandler.postDelayed({
                                     if (handsFreeActive && !isListening && !isSpeaking) {
@@ -217,6 +222,7 @@ fun AiraScreen() {
                     audioDoneJob = scope.launch {
                         delay(durationMs + 450L)
                         isSpeaking = false
+                        lastSpeechTimeMs = System.currentTimeMillis()
                         if (handsFreeActive && pendingAction == null && !isListening) {
                             startListeningRef?.invoke()
                         }
@@ -242,6 +248,37 @@ fun AiraScreen() {
                 }
             }
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
+        }
+    }
+
+    LaunchedEffect(handsFreeActive) {
+        if (handsFreeActive) {
+            lastSpeechTimeMs = System.currentTimeMillis()
+            try {
+                HandsFreeMicService.start(context)
+                micServiceStarted = true
+            } catch (_: Exception) { }
+        } else if (micServiceStarted) {
+            try {
+                HandsFreeMicService.stop(context)
+            } catch (_: Exception) { }
+            micServiceStarted = false
+        }
+    }
+
+    LaunchedEffect(handsFreeActive, isSpeaking, isThinkingAi, pendingAction) {
+        while (handsFreeActive) {
+            delay(1000L)
+            if (!isSpeaking && !isThinkingAi && pendingAction == null) {
+                val silentMs = System.currentTimeMillis() - lastSpeechTimeMs
+                if (silentMs >= 30_000L) {
+                    handsFreeActive = false
+                    try { speechRecognizer.stopListening() } catch (_: Exception) { }
+                    isListening = false
+                    statusText = "30 సెకన్లు నిశ్శబ్దం ఉన్నందున మైక్ ఆటోమేటిక్‌గా ఆపబడింది."
+                    break
+                }
+            }
         }
     }
 
@@ -273,6 +310,7 @@ fun AiraScreen() {
     ) { granted ->
         if (granted) {
             handsFreeActive = true
+            lastSpeechTimeMs = System.currentTimeMillis()
             startListeningRef?.invoke()
         } else {
             speak("మైక్ అనుమతి లేకపోతే నేను వినలేను.")
@@ -295,6 +333,7 @@ fun AiraScreen() {
     ) { }
 
     fun handleCommand(rawText: String) {
+        lastSpeechTimeMs = System.currentTimeMillis()
         val lowerStop = rawText.trim().lowercase()
         if (lowerStop == "ఆగు" || lowerStop == "aagu" || lowerStop == "ఆపు" || lowerStop == "stop") {
             handsFreeActive = false
@@ -547,19 +586,24 @@ fun AiraScreen() {
                 isListening = true
                 statusText = "వింటున్నాను... (ఆపాలంటే 'ఆగు' అనండి)"
             }
-            override fun onBeginningOfSpeech() {}
+            override fun onBeginningOfSpeech() {
+                lastSpeechTimeMs = System.currentTimeMillis()
+            }
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() { isListening = false }
             override fun onError(error: Int) {
                 isListening = false
-                if (handsFreeActive && !isSpeaking && !isThinkingAi) {
+                val withinSilenceLimit = System.currentTimeMillis() - lastSpeechTimeMs < 30_000L
+                if (handsFreeActive && withinSilenceLimit && !isSpeaking && !isThinkingAi) {
                     mainHandler.postDelayed({
-                        if (handsFreeActive && !isListening && !isSpeaking) {
+                        if (handsFreeActive && !isListening && !isSpeaking &&
+                            (System.currentTimeMillis() - lastSpeechTimeMs < 30_000L)
+                        ) {
                             startListeningRef?.invoke()
                         }
                     }, 500L)
-                } else {
+                } else if (!handsFreeActive) {
                     statusText = "సరిగ్గా వినిపించలేదు. మళ్ళీ Mic నొక్కండి."
                 }
             }
@@ -569,7 +613,7 @@ fun AiraScreen() {
                 val best = matches?.firstOrNull().orEmpty()
                 if (best.isNotEmpty()) {
                     handleCommand(best)
-                } else if (handsFreeActive) {
+                } else if (handsFreeActive && (System.currentTimeMillis() - lastSpeechTimeMs < 30_000L)) {
                     mainHandler.postDelayed({
                         if (handsFreeActive && !isListening) startListeningRef?.invoke()
                     }, 500L)
@@ -586,8 +630,28 @@ fun AiraScreen() {
     }
 
     DisposableEffect(Unit) {
+        val stopReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                handsFreeActive = false
+                micServiceStarted = false
+                try { speechRecognizer.stopListening() } catch (_: Exception) { }
+                isListening = false
+                stopAllAudio()
+                statusText = "నోటిఫికేషన్ ద్వారా ఆపబడింది."
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            stopReceiver,
+            IntentFilter(HandsFreeMicService.ACTION_HANDSFREE_STOPPED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         onDispose {
             handsFreeActive = false
+            try { context.unregisterReceiver(stopReceiver) } catch (_: Exception) { }
+            if (micServiceStarted) {
+                try { HandsFreeMicService.stop(context) } catch (_: Exception) { }
+            }
             stopAllAudio()
             speechRecognizer.destroy()
             tts.shutdown()
@@ -869,6 +933,7 @@ fun AiraScreen() {
             onClick = {
                 if (isSpeaking) {
                     handsFreeActive = true
+                    lastSpeechTimeMs = System.currentTimeMillis()
                     startListening()
                 } else if (handsFreeActive || isListening) {
                     handsFreeActive = false
@@ -878,6 +943,7 @@ fun AiraScreen() {
                     statusText = "ఆపాను. మళ్ళీ మాట్లాడాలంటే Mic నొక్కండి."
                 } else {
                     handsFreeActive = true
+                    lastSpeechTimeMs = System.currentTimeMillis()
                     startListening()
                 }
             },
