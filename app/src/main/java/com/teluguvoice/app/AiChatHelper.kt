@@ -9,11 +9,10 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class AiReply(
-    val text: String,
-    val audioBase64: String = "",
-    val error: String = ""
-)
+sealed class AiResult {
+    data class Success(val text: String, val audioBase64: String = "") : AiResult()
+    data class Error(val message: String) : AiResult()
+}
 
 object AiChatHelper {
     private const val WORKER_URL = "https://telugu-voice-ai.brotherhoodbabu02.workers.dev"
@@ -134,14 +133,14 @@ object AiChatHelper {
     }
 
     /**
-     * Standard non-streaming request (used when Real Voice audio from Gemini TTS is requested).
+     * Standard non-streaming request (returns AiResult for backward compatibility).
      */
     fun askGemini(
         question: String,
         mood: String = "CALM",
         wantVoice: Boolean = false,
         voiceName: String = "Despina"
-    ): AiReply {
+    ): AiResult {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL(WORKER_URL)
@@ -171,15 +170,15 @@ object AiChatHelper {
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
 
             if (code !in 200..299) {
-                return AiReply(text = "", error = "Server error $code")
+                return AiResult.Error("Server error $code")
             }
 
             val json = JSONObject(body)
             val reply = json.optString("reply", "")
             val audio = json.optString("audioBase64", "")
-            AiReply(text = reply, audioBase64 = audio)
+            AiResult.Success(text = reply, audioBase64 = audio)
         } catch (e: Exception) {
-            AiReply(text = "", error = e.message ?: "Network error")
+            AiResult.Error(e.message ?: "Network error")
         } finally {
             conn?.disconnect()
         }
@@ -187,13 +186,12 @@ object AiChatHelper {
 
     /**
      * Stage 12: Voice preview helper for Voice Settings / Test Screen.
-     * Returns Pair(audioBase64, errorCodeOrMessage).
      */
     fun previewVoice(
         text: String,
         voiceName: String = "Despina",
         mood: String = "CALM"
-    ): Pair<String, String> {
+    ): AiResult {
         var conn: HttpURLConnection? = null
         return try {
             val url = URL(WORKER_URL)
@@ -219,20 +217,20 @@ object AiChatHelper {
 
             val code = conn.responseCode
             val body = conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            if (code !in 200..299) return "" to "HTTP $code"
+            if (code !in 200..299) return AiResult.Error("HTTP $code")
 
             val json = JSONObject(body)
             val audio = json.optString("audioBase64", "")
             val ttsStatus = json.optInt("status", 200)
             if (audio.isNotEmpty()) {
-                audio to ""
+                AiResult.Success(text = text, audioBase64 = audio)
             } else if (ttsStatus == 429) {
-                "" to "QUOTA_429"
+                AiResult.Error("ఈ రోజు Gemini వాయిస్ పరిమితి (10/day) అయిపోయింది.")
             } else {
-                "" to "TTS_EMPTY_$ttsStatus"
+                AiResult.Error("TTS error ($ttsStatus)")
             }
         } catch (e: Exception) {
-            "" to (e.message ?: "Network error")
+            AiResult.Error(e.message ?: "Network error")
         } finally {
             conn?.disconnect()
         }
