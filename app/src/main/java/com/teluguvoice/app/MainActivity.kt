@@ -32,25 +32,38 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -72,33 +85,33 @@ sealed class PendingAction {
     object TriggerFamilySos : PendingAction()
 }
 
-private val AiraDarkColors = darkColorScheme(
-    primary = Color(0xFF38BDF8),
-    onPrimary = Color(0xFF061320),
-    primaryContainer = Color(0xFF4F46E5),
-    onPrimaryContainer = Color.White,
-    secondary = Color(0xFFA855F7),
-    secondaryContainer = Color(0xFF1E293B),
-    onSecondaryContainer = Color(0xFFF1F5F9),
-    background = Color(0xFF0A0E1A),
-    surface = Color(0xFF111827),
-    surfaceVariant = Color(0xFF1E293B),
-    onBackground = Color(0xFFF8FAFC),
-    onSurface = Color(0xFFF8FAFC),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    error = Color(0xFFEF4444),
-    errorContainer = Color(0xFF450A0A),
-    onErrorContainer = Color(0xFFFEE2E2)
+private val AiraLightColors = lightColorScheme(
+    primary = Color(0xFFE86A33),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFFFEDE3),
+    onPrimaryContainer = Color(0xFF431407),
+    secondary = Color(0xFFF59E0B),
+    secondaryContainer = Color(0xFFFEF3C7),
+    onSecondaryContainer = Color(0xFF451A03),
+    background = Color(0xFFFAF8F5),
+    surface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFFF3EFEA),
+    onBackground = Color(0xFF1C1917),
+    onSurface = Color(0xFF1C1917),
+    onSurfaceVariant = Color(0xFF78716C),
+    error = Color(0xFFDC2626),
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D)
 )
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = AiraDarkColors) {
+            MaterialTheme(colorScheme = AiraLightColors) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFF0A0E1A)
+                    color = Color(0xFFFAF8F5)
                 ) {
                     AiraScreen()
                 }
@@ -110,15 +123,16 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AiraScreen() {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
-    val chatScrollState = rememberScrollState()
 
-    var statusText by remember { mutableStateOf("మాట్లాడటానికి Mic నొక్కండి") }
+    var statusText by remember { mutableStateOf("మాట్లాడటానికి గోళం నొక్కండి") }
     var isListening by remember { mutableStateOf(false) }
     var isSpeaking by remember { mutableStateOf(false) }
     var isThinkingAi by remember { mutableStateOf(false) }
     var handsFreeActive by remember { mutableStateOf(false) }
+    var isMuted by remember { mutableStateOf(false) }
     var micServiceStarted by remember { mutableStateOf(false) }
     var lastSpeechTimeMs by remember { mutableLongStateOf(0L) }
 
@@ -129,11 +143,18 @@ fun AiraScreen() {
     var safeModeEnabled by remember { mutableStateOf(true) }
     var onlineAiEnabled by remember { mutableStateOf(false) }
     var realVoiceEnabled by remember { mutableStateOf(true) }
+    var subtitlesEnabled by remember { mutableStateOf(true) }
+
+    var showMenuDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showQuickActionsDialog by remember { mutableStateOf(false) }
     var showOnlineAiConsent by remember { mutableStateOf(false) }
     var showMicConsent by remember { mutableStateOf(false) }
     var showFeedbackDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showSosSetupDialog by remember { mutableStateOf(false) }
+
+    var textInput by remember { mutableStateOf("") }
     var feedbackInput by remember { mutableStateOf("") }
     var sosNumbersInput by remember {
         mutableStateOf(AiraSafety.getSosNumbers(context).joinToString(", "))
@@ -193,9 +214,9 @@ fun AiraScreen() {
                             if (utteranceId == "aira_stream_chunk") return@post
                             isSpeaking = false
                             lastSpeechTimeMs = System.currentTimeMillis()
-                            if (handsFreeActive && pendingAction == null && !isListening && !isThinkingAi) {
+                            if (handsFreeActive && !isMuted && pendingAction == null && !isListening && !isThinkingAi) {
                                 mainHandler.postDelayed({
-                                    if (handsFreeActive && !isListening && !isSpeaking && !isThinkingAi) {
+                                    if (handsFreeActive && !isMuted && !isListening && !isSpeaking && !isThinkingAi) {
                                         startListeningRef?.invoke()
                                     }
                                 }, 350L)
@@ -299,7 +320,7 @@ fun AiraScreen() {
                         delay(durationMs + 350L)
                         isSpeaking = false
                         lastSpeechTimeMs = System.currentTimeMillis()
-                        if (handsFreeActive && pendingAction == null && !isListening) {
+                        if (handsFreeActive && !isMuted && pendingAction == null && !isListening) {
                             startListeningRef?.invoke()
                         }
                     }
@@ -311,12 +332,6 @@ fun AiraScreen() {
         if (ttsReady) {
             applyMoodTts(mood)
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
-        }
-    }
-
-    LaunchedEffect(chatMessages.size) {
-        if (chatMessages.isNotEmpty()) {
-            chatScrollState.animateScrollTo(chatScrollState.maxValue)
         }
     }
 
@@ -335,13 +350,14 @@ fun AiraScreen() {
         }
     }
 
-    LaunchedEffect(handsFreeActive, isSpeaking, isThinkingAi, pendingAction) {
+    LaunchedEffect(handsFreeActive, isMuted, isSpeaking, isThinkingAi, pendingAction) {
         while (handsFreeActive) {
             delay(1000L)
-            if (!isSpeaking && !isThinkingAi && pendingAction == null) {
+            if (!isMuted && !isSpeaking && !isThinkingAi && pendingAction == null) {
                 val silentMs = System.currentTimeMillis() - lastSpeechTimeMs
                 if (silentMs >= 30_000L) {
                     handsFreeActive = false
+                    isMuted = false
                     try { speechRecognizer.stopListening() } catch (_: Exception) { }
                     isListening = false
                     statusText = "30 సెకన్లు నిశ్శబ్దం ఉన్నందున మైక్ ఆపబడింది."
@@ -379,6 +395,7 @@ fun AiraScreen() {
     ) { granted ->
         if (granted) {
             handsFreeActive = true
+            isMuted = false
             lastSpeechTimeMs = System.currentTimeMillis()
             startListeningRef?.invoke()
         } else {
@@ -401,13 +418,22 @@ fun AiraScreen() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { }
 
+    fun endConversation() {
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        handsFreeActive = false
+        isMuted = false
+        try { speechRecognizer.stopListening() } catch (_: Exception) { }
+        try { speechRecognizer.cancel() } catch (_: Exception) { }
+        isListening = false
+        stopAllAudio()
+        statusText = "సంభాషణ ఆపబడింది. మళ్ళీ ప్రారంభించడానికి గోళం నొక్కండి."
+    }
+
     fun handleCommand(rawText: String) {
         lastSpeechTimeMs = System.currentTimeMillis()
         val lowerStop = rawText.trim().lowercase()
         if (lowerStop == "ఆగు" || lowerStop == "aagu" || lowerStop == "ఆపు" || lowerStop == "stop") {
-            handsFreeActive = false
-            stopAllAudio()
-            statusText = "సరే, ఆపాను."
+            endConversation()
             return
         }
 
@@ -599,7 +625,7 @@ fun AiraScreen() {
                         )
                     } else {
                         speak(
-                            "ఇది ఫోన్ కమాండ్ కాదు. సాధారణ ప్రశ్నలు అడగాలంటే పైన AI బటన్ ఆన్ చేయండి.",
+                            "ఇది ఫోన్ కమాండ్ కాదు. సాధారణ ప్రశ్నలు అడగాలంటే పై Settings లో Online AI ఆన్ చేయండి.",
                             addToChat = true
                         )
                     }
@@ -689,6 +715,7 @@ fun AiraScreen() {
     }
 
     fun startListening() {
+        if (isMuted) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -707,7 +734,7 @@ fun AiraScreen() {
         speechRecognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 isListening = true
-                statusText = "వింటున్నాను... (ఆపాలంటే 'ఆగు' అనండి)"
+                statusText = "వింటున్నాను... మాట్లాడండి"
             }
             override fun onBeginningOfSpeech() {
                 lastSpeechTimeMs = System.currentTimeMillis()
@@ -722,16 +749,16 @@ fun AiraScreen() {
             override fun onError(error: Int) {
                 isListening = false
                 val withinSilenceLimit = System.currentTimeMillis() - lastSpeechTimeMs < 30_000L
-                if (handsFreeActive && withinSilenceLimit && !isSpeaking && !isThinkingAi) {
+                if (handsFreeActive && !isMuted && withinSilenceLimit && !isSpeaking && !isThinkingAi) {
                     mainHandler.postDelayed({
-                        if (handsFreeActive && !isListening && !isSpeaking && !isThinkingAi &&
+                        if (handsFreeActive && !isMuted && !isListening && !isSpeaking && !isThinkingAi &&
                             (System.currentTimeMillis() - lastSpeechTimeMs < 30_000L)
                         ) {
                             startListeningRef?.invoke()
                         }
                     }, 350L)
                 } else if (!handsFreeActive) {
-                    statusText = "సరిగ్గా వినిపించలేదు. మళ్ళీ Mic నొక్కండి."
+                    statusText = "సరిగ్గా వినిపించలేదు. మళ్ళీ గోళం నొక్కండి."
                 }
             }
             override fun onResults(results: Bundle?) {
@@ -744,9 +771,9 @@ fun AiraScreen() {
                 val best = matches?.firstOrNull().orEmpty()
                 if (best.isNotEmpty()) {
                     handleCommand(best)
-                } else if (handsFreeActive && (System.currentTimeMillis() - lastSpeechTimeMs < 30_000L)) {
+                } else if (handsFreeActive && !isMuted && (System.currentTimeMillis() - lastSpeechTimeMs < 30_000L)) {
                     mainHandler.postDelayed({
-                        if (handsFreeActive && !isListening) startListeningRef?.invoke()
+                        if (handsFreeActive && !isMuted && !isListening) startListeningRef?.invoke()
                     }, 350L)
                 }
             }
@@ -764,6 +791,7 @@ fun AiraScreen() {
         val stopReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 handsFreeActive = false
+                isMuted = false
                 micServiceStarted = false
                 try { speechRecognizer.stopListening() } catch (_: Exception) { }
                 isListening = false
@@ -789,475 +817,614 @@ fun AiraScreen() {
         }
     }
 
-    val infiniteTransition = rememberInfiniteTransition(label = "orbPulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = if (isListening || isSpeaking) 1.18f else 1.03f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isListening || isSpeaking) 650 else 1800),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse"
-    )
-
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xFF070B14), Color(0xFF0F172A), Color(0xFF090D18))
-                )
-            )
+            .background(Color(0xFFFAF8F5))
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top Header
+        // Top Bar: Menu (left) + Title + Settings (right)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (handsFreeActive) Color(0xFF22C55E) else Color(0xFF38BDF8)
-                        )
-                )
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Text("Aira", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    showMenuDialog = true
+                },
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(1.dp, Color(0xFFE7E2DA), CircleShape)
+            ) {
+                Icon(Icons.Default.Menu, contentDescription = "Menu", tint = Color(0xFF1C1917))
+            }
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Aira", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1C1917))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    isMuted -> Color(0xFFF59E0B)
+                                    handsFreeActive -> Color(0xFF16A34A)
+                                    else -> Color(0xFFA8A29E)
+                                }
+                            )
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (onlineAiEnabled) "Telugu Voice AI" else "On-Device Private",
-                        fontSize = 11.sp,
-                        color = Color(0xFF94A3B8)
+                        text = when {
+                            isMuted -> "Muted"
+                            isListening -> "Mic ON"
+                            handsFreeActive -> "Hands-Free"
+                            else -> "Ready"
+                        },
+                        fontSize = 12.sp,
+                        color = Color(0xFF78716C)
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                HeaderIconPill("🆘") { showSosSetupDialog = true }
-                HeaderIconPill("📋") { showHistoryDialog = true }
-                HeaderIconPill("🔊") {
-                    if (teluguVoices.isNotEmpty()) {
-                        voiceIndex = (voiceIndex + 1) % teluguVoices.size
-                        tts.voice = teluguVoices[voiceIndex]
-                        speak("కొత్త వాయిస్ సెట్ అయింది.")
-                    } else {
-                        speak("తెలుగు వాయిస్ ఒకటే ఉంది.")
-                    }
-                }
-                HeaderIconPill("💬") { showFeedbackDialog = true }
+
+            IconButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    showSettingsDialog = true
+                },
+                modifier = Modifier
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .border(1.dp, Color(0xFFE7E2DA), CircleShape)
+            ) {
+                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color(0xFF1C1917))
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-
-        // Mode Toggle Pills
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ModeChip(
-                label = if (safeModeEnabled) "👶 Safe: ON" else "👶 Safe: OFF",
-                active = safeModeEnabled,
-                activeColor = Color(0xFF10B981)
+        // Alert / Safety / Pending Action area (only shown when active)
+        if (showCrisisCard || showLonelyCard || activeAlert != null || pendingAction != null || disambiguationContacts.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 200.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                safeModeEnabled = !safeModeEnabled
-                speak(if (safeModeEnabled) "సేఫ్ మోడ్ ఆన్ అయింది." else "సేఫ్ మోడ్ ఆఫ్ అయింది.")
-            }
-
-            ModeChip(
-                label = if (onlineAiEnabled) "🤖 AI: ON" else "🤖 AI: OFF",
-                active = onlineAiEnabled,
-                activeColor = Color(0xFF38BDF8)
-            ) {
-                if (!onlineAiEnabled) showOnlineAiConsent = true
-                else {
-                    onlineAiEnabled = false
-                    speak("ఆన్‌లైన్ ఏఐ ఆఫ్ అయింది.")
-                }
-            }
-
-            ModeChip(
-                label = if (realVoiceEnabled) "🎙️ Real: ON" else "🎙️ Real: OFF",
-                active = realVoiceEnabled,
-                activeColor = Color(0xFFA855F7)
-            ) {
-                realVoiceEnabled = !realVoiceEnabled
-                speak(if (realVoiceEnabled) "రియల్ వాయిస్ ఆన్ అయింది." else "ఫోన్ వాయిస్ ఆన్ అయింది.")
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        // Middle Scrollable Content (Alerts, Chat, Quick Prompts)
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(chatScrollState),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (showCrisisCard) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("💛 మీరు ఒంటరిగా లేరు — సహాయం అందుబాటులో ఉంది", fontWeight = FontWeight.Bold, color = Color.White)
-                        Spacer(Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", "14416", null)))
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("📞 Tele MANAS (14416) - 24/7 ఉచిత సహాయం") }
-                        Spacer(Modifier.height(6.dp))
-                        OutlinedButton(
-                            onClick = {
-                                context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", "112", null)))
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("🆘 Emergency (112)") }
-                        val sosFirst = AiraSafety.getSosNumbers(context).firstOrNull()
-                        if (sosFirst != null) {
+                if (showCrisisCard) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFEF3C7))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("💛 మీరు ఒంటరిగా లేరు — సహాయం ఉంది", fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(6.dp))
-                            OutlinedButton(
+                            Button(
                                 onClick = {
-                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", sosFirst, null)))
+                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", "14416", null)))
                                 },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("👨‍👩‍👧 ఫ్యామిలీకి కాల్ చేయండి") }
+                            ) { Text("📞 Tele MANAS (14416)") }
+                            Spacer(Modifier.height(4.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", "112", null)))
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("🆘 Emergency (112)") }
                         }
                     }
                 }
-            }
 
-            if (showLonelyCard) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Text("👨‍👩‍👧 మీ కుటుంబ సభ్యులతో మాట్లాడితే బాగుంటుందేమో!", fontWeight = FontWeight.Medium, color = Color.White)
-                        Spacer(Modifier.height(8.dp))
-                        val sosFirst = AiraSafety.getSosNumbers(context).firstOrNull()
-                        Button(onClick = {
-                            showLonelyCard = false
-                            val intent = if (sosFirst != null) {
-                                Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", sosFirst, null))
-                            } else {
-                                Intent(Intent.ACTION_DIAL)
-                            }
-                            context.startActivity(intent)
-                        }) { Text("📞 ఫ్యామిలీకి కాల్ చేయి") }
+                if (showLonelyCard) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("👨‍👩‍👧 మీ కుటుంబ సభ్యులకు కాల్ చేద్దామా?", fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.height(6.dp))
+                            val sosFirst = AiraSafety.getSosNumbers(context).firstOrNull()
+                            Button(onClick = {
+                                showLonelyCard = false
+                                val intent = if (sosFirst != null) {
+                                    Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", sosFirst, null))
+                                } else {
+                                    Intent(Intent.ACTION_DIAL)
+                                }
+                                context.startActivity(intent)
+                            }) { Text("📞 ఫ్యామిలీకి కాల్ చేయి") }
+                        }
                     }
                 }
-            }
 
-            val alert = activeAlert
-            if (alert != null) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF450A0A))
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        when (alert) {
-                            is AiraAlert.ScamWarning -> {
-                                Text("🚨 మోసం మెసేజ్ హెచ్చరిక!", fontWeight = FontWeight.Bold, color = Color(0xFFFCA5A5))
-                                Text("${alert.sender} నుండి అనుమానాస్పద లింక్/మెసేజ్ వచ్చింది. లింక్ ఓపెన్ చేయకండి.", color = Color.White)
-                                Spacer(Modifier.height(6.dp))
-                                TextButton(onClick = { activeAlert = null }) { Text("సరే, తీసివేయి") }
-                            }
-                            is AiraAlert.OtpCallWarning -> {
-                                Text("🔐 ఓటీపీ రక్షణ హెచ్చరిక!", fontWeight = FontWeight.Bold, color = Color(0xFFFCA5A5))
-                                Text("కాల్ మధ్యలో ఓటీపీ వచ్చింది! ఎవ్వరికీ చెప్పకండి, బ్యాంకు ఎన్నడూ అడగదు.", color = Color.White)
-                                Spacer(Modifier.height(6.dp))
-                                TextButton(onClick = { activeAlert = null }) { Text("సరే, అర్థమైంది") }
-                            }
-                            is AiraAlert.DebitAlert -> {
-                                Text("💸 డబ్బు అలర్ట్: ${alert.amountText}", fontWeight = FontWeight.Bold, color = Color(0xFFFCA5A5))
-                                Text("మీ అకౌంట్ నుండి ${alert.amountText} కట్ అయ్యాయి. మీరే చేశారా?", color = Color.White)
-                                Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(onClick = { activeAlert = null }) { Text("నేనే చేశాను") }
-                                    Button(onClick = {
-                                        activeAlert = null
-                                        pendingAction = PendingAction.CallCyberCrime1930
-                                        pendingPrompt = "సైబర్ క్రైమ్ హెల్ప్‌లైన్ 1930 కి కాల్ చేయాలా?"
-                                        speak(pendingPrompt)
-                                    }) { Text("నేను చేయలేదు (1930)") }
+                val alert = activeAlert
+                if (alert != null) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFEE2E2))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            when (alert) {
+                                is AiraAlert.ScamWarning -> {
+                                    Text("🚨 మోసం మెసేజ్ హెచ్చరిక!", fontWeight = FontWeight.Bold)
+                                    Text("${alert.sender} నుండి అనుమానాస్పద మెసేజ్ వచ్చింది.")
+                                    TextButton(onClick = { activeAlert = null }) { Text("సరే, తీసివేయి") }
+                                }
+                                is AiraAlert.OtpCallWarning -> {
+                                    Text("🔐 ఓటీపీ రక్షణ హెచ్చరిక!", fontWeight = FontWeight.Bold)
+                                    Text("కాల్ మధ్యలో ఓటీపీ వచ్చింది! ఎవ్వరికీ చెప్పకండి.")
+                                    TextButton(onClick = { activeAlert = null }) { Text("సరే") }
+                                }
+                                is AiraAlert.DebitAlert -> {
+                                    Text("💸 డబ్బు అలర్ట్: ${alert.amountText}", fontWeight = FontWeight.Bold)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { activeAlert = null }) { Text("నేనే చేశాను") }
+                                        Button(onClick = {
+                                            activeAlert = null
+                                            pendingAction = PendingAction.CallCyberCrime1930
+                                            pendingPrompt = "1930 సైబర్ క్రైమ్‌కు కాల్ చేయాలా?"
+                                            speak(pendingPrompt)
+                                        }) { Text("1930 కాల్") }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            if (pendingAction != null) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(pendingPrompt, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Color.White, textAlign = TextAlign.Center)
-                        Spacer(Modifier.height(10.dp))
-                        if (isCountingDown) {
-                            Text(
-                                "$countdownSeconds సెకన్లలో జరుగుతుంది...",
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF38BDF8)
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Button(onClick = {
-                                isCountingDown = false
-                                pendingAction = null
-                                countdownSeconds = 0
-                                speak("రద్దు చేశాను.")
-                            }) { Text("Cancel (రద్దు)") }
-                        } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                OutlinedButton(onClick = {
-                                    pendingAction = null
-                                    speak("సరే, వద్దు.")
-                                }) { Text("Vaddu") }
-                                Button(onClick = { isCountingDown = true }) { Text("Sare") }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (disambiguationContacts.isNotEmpty()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text("ఎవరికి కాల్/మెసేజ్ చేయాలి?", fontWeight = FontWeight.Bold, color = Color.White)
-                        Spacer(Modifier.height(6.dp))
-                        disambiguationContacts.forEach { contact ->
-                            val last4 = contact.phone.filter { it.isDigit() }.takeLast(4)
-                            OutlinedButton(
-                                onClick = {
-                                    val msg = disambiguationMessage
-                                    disambiguationContacts = emptyList()
-                                    if (msg != null) {
-                                        pendingAction = PendingAction.SendWhatsApp(contact, msg)
-                                        pendingPrompt = "${contact.name} ($last4) కి '$msg' పంపాలా?"
-                                    } else {
-                                        pendingAction = PendingAction.MakeCall(contact)
-                                        pendingPrompt = "${contact.name} ($last4) కి కాల్ చేయాలా?"
-                                    }
-                                    speak(pendingPrompt)
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("${contact.name} (****$last4)") }
-                        }
-                    }
-                }
-            }
-
-            if (chatMessages.isEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(Color(0xFF111827))
-                        .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(22.dp))
-                        .padding(18.dp)
-                ) {
-                    Column {
-                        Text(
-                            "నమస్కారం! నేను Aira 👋",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "క్రింది Mic నొక్కి తెలుగులో మాట్లాడండి, లేదా వీటిలో ఒకటి ట్యాప్ చేయండి:",
-                            fontSize = 13.sp,
-                            color = Color(0xFF94A3B8)
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        val suggestions = listOf(
-                            "☀️ హైదరాబాద్ వాతావరణం ఎలా ఉంది?",
-                            "🔦 టార్చ్ ఆన్ చేయి",
-                            "📩 కొత్త మెసేజ్‌లు చదువు",
-                            "📰 ఈ రోజు ముఖ్య వార్తలు ఏంటి?"
-                        )
-                        suggestions.forEach { prompt ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF1E293B))
-                                    .clickable {
-                                        val clean = prompt.substringAfter(" ").trim()
-                                        handleCommand(clean)
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                            ) {
-                                Text(prompt, fontSize = 13.sp, color = Color(0xFFE2E8F0))
-                            }
-                        }
-                    }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = { chatMessages.clear() }) {
-                        Text("🗑️ Clear Chat", fontSize = 12.sp, color = Color(0xFF94A3B8))
-                    }
-                }
-                chatMessages.forEach { msg ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .widthIn(max = 290.dp)
-                                .clip(
-                                    RoundedCornerShape(
-                                        topStart = 18.dp,
-                                        topEnd = 18.dp,
-                                        bottomStart = if (msg.isUser) 18.dp else 4.dp,
-                                        bottomEnd = if (msg.isUser) 4.dp else 18.dp
-                                    )
-                                )
-                                .background(
-                                    if (msg.isUser) Color(0xFF4F46E5) else Color(0xFF1E293B)
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (msg.isUser) Color(0xFF6366F1) else Color(0xFF334155),
-                                    shape = RoundedCornerShape(
-                                        topStart = 18.dp,
-                                        topEnd = 18.dp,
-                                        bottomStart = if (msg.isUser) 18.dp else 4.dp,
-                                        bottomEnd = if (msg.isUser) 4.dp else 18.dp
-                                    )
-                                )
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                if (pendingAction != null) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(
-                                text = msg.text,
-                                fontSize = 15.sp,
-                                color = Color(0xFFF8FAFC)
-                            )
+                            Text(pendingPrompt, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+                            Spacer(Modifier.height(8.dp))
+                            if (isCountingDown) {
+                                Text("$countdownSeconds సెకన్లలో జరుగుతుంది...", fontWeight = FontWeight.Bold)
+                                Button(onClick = {
+                                    isCountingDown = false
+                                    pendingAction = null
+                                    countdownSeconds = 0
+                                    speak("రద్దు చేశాను.")
+                                }) { Text("Cancel (రద్దు)") }
+                            } else {
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    OutlinedButton(onClick = {
+                                        pendingAction = null
+                                        speak("సరే, వద్దు.")
+                                    }) { Text("Vaddu") }
+                                    Button(onClick = { isCountingDown = true }) { Text("Sare") }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (disambiguationContacts.isNotEmpty()) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("ఎవరికి?", fontWeight = FontWeight.Bold)
+                            disambiguationContacts.forEach { contact ->
+                                val last4 = contact.phone.filter { it.isDigit() }.takeLast(4)
+                                OutlinedButton(
+                                    onClick = {
+                                        val msg = disambiguationMessage
+                                        disambiguationContacts = emptyList()
+                                        if (msg != null) {
+                                            pendingAction = PendingAction.SendWhatsApp(contact, msg)
+                                            pendingPrompt = "${contact.name} ($last4) కి '$msg' పంపాలా?"
+                                        } else {
+                                            pendingAction = PendingAction.MakeCall(contact)
+                                            pendingPrompt = "${contact.name} ($last4) కి కాల్ చేయాలా?"
+                                        }
+                                        speak(pendingPrompt)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text("${contact.name} (****$last4)") }
+                            }
                         }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-
-        // Bottom Docked Glowing Voice Orb Area
-        Column(
+        // Center Area: Large Original Warm Gradient Orb (Static Layout)
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(26.dp))
-                .background(Color(0xFF0F172A))
-                .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(26.dp))
-                .padding(vertical = 14.dp, horizontal = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = statusText,
-                fontSize = 13.sp,
-                color = Color(0xFFCBD5E1),
-                textAlign = TextAlign.Center,
-                maxLines = 2
-            )
-
-            Spacer(Modifier.height(14.dp))
-
-            val orbColors = when {
-                isSpeaking -> listOf(Color(0xFF10B981), Color(0xFF059669))
-                isListening || handsFreeActive -> listOf(Color(0xFFF43F5E), Color(0xFFE11D48))
-                isThinkingAi -> listOf(Color(0xFFF59E0B), Color(0xFFD97706))
-                else -> listOf(Color(0xFF38BDF8), Color(0xFF6366F1))
-            }
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.size(118.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(106.dp)
-                        .scale(pulseScale)
-                        .clip(CircleShape)
-                        .background(orbColors.first().copy(alpha = 0.22f))
-                )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(86.dp)
+                        .size(230.dp)
                         .clip(CircleShape)
-                        .background(Brush.radialGradient(orbColors))
                         .clickable(enabled = !isThinkingAi) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             if (isSpeaking) {
                                 handsFreeActive = true
+                                isMuted = false
                                 lastSpeechTimeMs = System.currentTimeMillis()
                                 startListening()
-                            } else if (handsFreeActive || isListening) {
-                                handsFreeActive = false
-                                try { speechRecognizer.stopListening() } catch (_: Exception) { }
-                                isListening = false
-                                stopAllAudio()
-                                statusText = "ఆపాను. మళ్ళీ మాట్లాడాలంటే Mic నొక్కండి."
-                            } else {
+                            } else if (!handsFreeActive) {
                                 handsFreeActive = true
+                                isMuted = false
+                                lastSpeechTimeMs = System.currentTimeMillis()
+                                startListening()
+                            } else if (isMuted) {
+                                isMuted = false
                                 lastSpeechTimeMs = System.currentTimeMillis()
                                 startListening()
                             }
                         }
                 ) {
-                    Text(
-                        text = when {
-                            isThinkingAi -> "⏳"
-                            isSpeaking -> "🗣️\nInterrupt"
-                            isListening -> "🔴\nStop"
-                            handsFreeActive -> "🔴\nStop"
-                            else -> "🎤\nSpeak"
-                        },
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val radius = size.minDimension / 2f
+
+                        // Outer soft warm aura
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFFFFB27D).copy(alpha = 0.35f),
+                                    Color(0xFFFF8E72).copy(alpha = 0.12f),
+                                    Color.Transparent
+                                ),
+                                center = center,
+                                radius = radius
+                            ),
+                            radius = radius,
+                            center = center
+                        )
+
+                        // Main original warm coral-sunrise orb
+                        drawCircle(
+                            brush = Brush.linearGradient(
+                                colors = listOf(
+                                    Color(0xFFFFC978),
+                                    Color(0xFFFF885B),
+                                    Color(0xFFE85D75)
+                                ),
+                                start = Offset(size.width * 0.2f, size.height * 0.15f),
+                                end = Offset(size.width * 0.85f, size.height * 0.85f)
+                            ),
+                            radius = radius * 0.72f,
+                            center = center
+                        )
+
+                        // Inner sunlit highlight
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(
+                                    Color(0xFFFFF7ED).copy(alpha = 0.75f),
+                                    Color.Transparent
+                                ),
+                                center = Offset(center.x - radius * 0.22f, center.y - radius * 0.24f),
+                                radius = radius * 0.42f
+                            ),
+                            radius = radius * 0.72f,
+                            center = center
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Text(
+                    text = statusText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF44403C),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    maxLines = 2
+                )
+
+                // Optional Telugu Subtitle Card
+                if (subtitlesEnabled && chatMessages.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    val lastUser = chatMessages.lastOrNull { it.isUser }?.text
+                    val lastAi = chatMessages.lastOrNull { !it.isUser }?.text
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
                         color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        fontSize = 13.sp
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Color(0xFFE7E2DA), RoundedCornerShape(18.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            if (lastUser != null) {
+                                Text(
+                                    text = "మీరు: $lastUser",
+                                    fontSize = 13.sp,
+                                    color = Color(0xFF78716C),
+                                    maxLines = 2
+                                )
+                            }
+                            if (lastAi != null) {
+                                if (lastUser != null) Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = "Aira: $lastAi",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFF1C1917),
+                                    maxLines = 3
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Controls: Text Input Pill (+, placeholder) | Mute-Mic | Black Round X
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Text Input Pill with "+"
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(56.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(Color.White)
+                    .border(1.dp, Color(0xFFE2DDD5), RoundedCornerShape(28.dp))
+                    .padding(horizontal = 6.dp)
+            ) {
+                IconButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        showQuickActionsDialog = true
+                    },
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Quick Actions", tint = Color(0xFF44403C))
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (textInput.isEmpty()) {
+                        Text(
+                            text = "ఏదైనా అడగండి...",
+                            fontSize = 14.sp,
+                            color = Color(0xFFA8A29E)
+                        )
+                    }
+                    BasicTextField(
+                        value = textInput,
+                        onValueChange = { textInput = it },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 14.sp, color = Color(0xFF1C1917)),
+                        modifier = Modifier.fillMaxWidth()
                     )
+                }
+
+                if (textInput.isNotBlank()) {
+                    IconButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            val q = textInput.trim()
+                            textInput = ""
+                            handleCommand(q)
+                        },
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Icon(Icons.Default.Send, contentDescription = "Send", tint = Color(0xFFE86A33))
+                    }
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = "🎧 Earphones వాడితే echo లేకుండా ఇంకా బాగా మాట్లాడవచ్చు",
-                fontSize = 11.sp,
-                color = Color(0xFF64748B),
-                textAlign = TextAlign.Center
-            )
+            // Mute / Unmute Mic Button (56dp touch target)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            isMuted -> Color(0xFFFEE2E2)
+                            isListening || handsFreeActive -> Color(0xFFFFEDE3)
+                            else -> Color.White
+                        }
+                    )
+                    .border(
+                        width = 1.5.dp,
+                        color = when {
+                            isMuted -> Color(0xFFDC2626)
+                            isListening || handsFreeActive -> Color(0xFFE86A33)
+                            else -> Color(0xFFE2DDD5)
+                        },
+                        shape = CircleShape
+                    )
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (!handsFreeActive) {
+                            handsFreeActive = true
+                            isMuted = false
+                            lastSpeechTimeMs = System.currentTimeMillis()
+                            startListening()
+                        } else if (!isMuted) {
+                            isMuted = true
+                            try { speechRecognizer.stopListening() } catch (_: Exception) { }
+                            isListening = false
+                            statusText = "మైక్ మ్యూట్ చేయబడింది"
+                        } else {
+                            isMuted = false
+                            lastSpeechTimeMs = System.currentTimeMillis()
+                            startListening()
+                        }
+                    }
+            ) {
+                MicIcon(
+                    muted = isMuted,
+                    tint = if (isMuted) Color(0xFFDC2626) else if (handsFreeActive) Color(0xFFE86A33) else Color(0xFF44403C),
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+
+            // Black Round "X" Button to End Conversation (56dp touch target)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF18181B))
+                    .clickable { endConversation() }
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "End Conversation",
+                    tint = Color.White,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
         }
+    }
+
+    // Menu Dialog (Top-Left)
+    if (showMenuDialog) {
+        AlertDialog(
+            onDismissRequest = { showMenuDialog = false },
+            title = { Text("Aira మెనూ") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { showMenuDialog = false; showSosSetupDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("🆘 ఫ్యామిలీ SOS సెటప్") }
+                    OutlinedButton(
+                        onClick = { showMenuDialog = false; showHistoryDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("📋 చరిత్ర & స్పీడ్ లాగ్స్") }
+                    OutlinedButton(
+                        onClick = {
+                            showMenuDialog = false
+                            if (teluguVoices.isNotEmpty()) {
+                                voiceIndex = (voiceIndex + 1) % teluguVoices.size
+                                tts.voice = teluguVoices[voiceIndex]
+                                speak("కొత్త వాయిస్ సెట్ అయింది.")
+                            } else {
+                                speak("తెలుగు వాయిస్ ఒకటే ఉంది.")
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("🔊 వాయిస్ మార్చు") }
+                    OutlinedButton(
+                        onClick = { showMenuDialog = false; showFeedbackDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("💬 సమస్య చెప్పండి") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showMenuDialog = false }) { Text("మూయి") }
+            }
+        )
+    }
+
+    // Settings Dialog (Top-Right)
+    if (showSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSettingsDialog = false },
+            title = { Text("⚙️ సెట్టింగ్స్") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("👶 కిడ్స్ సేఫ్ మోడ్")
+                        Switch(checked = safeModeEnabled, onCheckedChange = { safeModeEnabled = it })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🤖 Online AI")
+                        Switch(
+                            checked = onlineAiEnabled,
+                            onCheckedChange = { wantOn ->
+                                if (wantOn) {
+                                    showSettingsDialog = false
+                                    showOnlineAiConsent = true
+                                } else {
+                                    onlineAiEnabled = false
+                                }
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🎙️ Real Voice (Gemini)")
+                        Switch(checked = realVoiceEnabled, onCheckedChange = { realVoiceEnabled = it })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("💬 తెలుగు Subtitles")
+                        Switch(checked = subtitlesEnabled, onCheckedChange = { subtitlesEnabled = it })
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showSettingsDialog = false }) { Text("సరే") }
+            }
+        )
+    }
+
+    // "+" Quick Actions Dialog
+    if (showQuickActionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showQuickActionsDialog = false },
+            title = { Text("⚡ త్వరగా అడగండి") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        "హైదరాబాద్ వాతావరణం ఎలా ఉంది?",
+                        "టార్చ్ ఆన్ చేయి",
+                        "కొత్త మెసేజ్‌లు చదువు",
+                        "ఈ రోజు ముఖ్య వార్తలు ఏంటి?"
+                    ).forEach { q ->
+                        OutlinedButton(
+                            onClick = {
+                                showQuickActionsDialog = false
+                                handleCommand(q)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(q) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQuickActionsDialog = false }) { Text("మూయి") }
+            }
+        )
     }
 
     if (showMicConsent) {
@@ -1400,45 +1567,59 @@ fun AiraScreen() {
 }
 
 @Composable
-private fun HeaderIconPill(icon: String, onClick: () -> Unit) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .size(36.dp)
-            .clip(CircleShape)
-            .background(Color(0xFF1E293B))
-            .border(1.dp, Color(0xFF334155), CircleShape)
-            .clickable { onClick() }
-    ) {
-        Text(icon, fontSize = 15.sp)
-    }
-}
+private fun MicIcon(muted: Boolean, tint: Color, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val stroke = w * 0.1f
 
-@Composable
-private fun ModeChip(
-    label: String,
-    active: Boolean,
-    activeColor: Color,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (active) activeColor.copy(alpha = 0.16f) else Color(0xFF1E293B))
-            .border(
-                width = 1.dp,
-                color = if (active) activeColor else Color(0xFF334155),
-                shape = RoundedCornerShape(50)
-            )
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (active) activeColor else Color(0xFF94A3B8)
+        // Mic capsule
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.34f, h * 0.14f),
+            size = Size(w * 0.32f, h * 0.44f),
+            cornerRadius = CornerRadius(w * 0.16f, w * 0.16f)
         )
+
+        // U-arc cradle
+        drawArc(
+            color = tint,
+            startAngle = 0f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(w * 0.22f, h * 0.28f),
+            size = Size(w * 0.56f, h * 0.44f),
+            style = Stroke(width = stroke, cap = StrokeCap.Round)
+        )
+
+        // Stand stem
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.5f, h * 0.72f),
+            end = Offset(w * 0.5f, h * 0.88f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+
+        // Base
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.33f, h * 0.88f),
+            end = Offset(w * 0.67f, h * 0.88f),
+            strokeWidth = stroke,
+            cap = StrokeCap.Round
+        )
+
+        // Clear diagonal slash when muted
+        if (muted) {
+            drawLine(
+                color = tint,
+                start = Offset(w * 0.16f, h * 0.16f),
+                end = Offset(w * 0.84f, h * 0.84f),
+                strokeWidth = stroke * 1.15f,
+                cap = StrokeCap.Round
+            )
+        }
     }
 }
 
