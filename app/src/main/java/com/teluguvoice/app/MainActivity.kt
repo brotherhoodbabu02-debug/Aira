@@ -125,7 +125,7 @@ private val AiraLightColors = lightColorScheme(
 )
 
 private val AIRA_VOICE_OPTIONS = listOf(
-    VoiceOption("Despina", "Despina (Female)", "Warm & Caring"),
+    VoiceOption("Despina", "Despina (Female - Default)", "Warm & Caring Friend"),
     VoiceOption("Aoede", "Aoede (Female)", "Sweet & Breezy"),
     VoiceOption("Leda", "Leda (Female)", "Soft & Gentle"),
     VoiceOption("Puck", "Puck (Male)", "Cheerful & Friendly"),
@@ -157,7 +157,7 @@ fun AiraScreen() {
     val prefs = remember { context.getSharedPreferences("aira_prefs", Context.MODE_PRIVATE) }
 
     var selectedVoiceName by remember {
-        mutableStateOf(prefs.getString("selected_gemini_voice", "Despina") ?: "Despina")
+        mutableStateOf(UsageQuotaManager.getSelectedVoice(context))
     }
     var safeModeEnabled by remember {
         mutableStateOf(prefs.getBoolean("kids_safe_mode", false))
@@ -500,6 +500,12 @@ fun AiraScreen() {
     }
 
     fun runAiQuery(safeUserQuestion: String, detectedMood: UserMood) {
+        UsageQuotaManager.recordChatRequest(context)
+        val quotaNotice = UsageQuotaManager.consumeFallbackNoticeIfNeeded(context, isLiveApiActive = false)
+        if (quotaNotice != null) {
+            AiraSafety.logActivity("ఫ్రీ కోటా దగ్గరలో ఉంది - Android TTS కి మారాను")
+        }
+
         isThinkingAi = true
         firstAudioLogged = false
         statusText = "ఆలోచిస్తున్నాను..."
@@ -534,7 +540,12 @@ fun AiraScreen() {
                             firstSentenceSpoken = true
                             isSpeaking = true
                             statusText = sentence
-                            tts.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, "aira_stream_first")
+                            if (quotaNotice != null) {
+                                tts.speak(quotaNotice, TextToSpeech.QUEUE_FLUSH, null, "aira_stream_chunk")
+                                tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "aira_stream_first")
+                            } else {
+                                tts.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, "aira_stream_first")
+                            }
                         } else {
                             tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "aira_stream_chunk")
                         }
@@ -580,7 +591,8 @@ fun AiraScreen() {
                             if (!firstSentenceSpoken) {
                                 applyMoodTts(detectedMood)
                                 isSpeaking = true
-                                tts.speak(finalDisplay, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
+                                val spokenText = if (quotaNotice != null) "$quotaNotice $finalDisplay" else finalDisplay
+                                tts.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
                             } else if (extraBreak.isNotEmpty()) {
                                 tts.speak(extraBreak, TextToSpeech.QUEUE_ADD, null, "aira_utt")
                             } else {
@@ -597,6 +609,15 @@ fun AiraScreen() {
                     } else {
                         speak(errMsg, addToChat = true, mood = detectedMood)
                     }
+                },
+                onRateLimit = {
+                    slowFallbackJob.cancel()
+                    isThinkingAi = false
+                    UsageQuotaManager.report429RateLimit()
+                    val msg = UsageQuotaManager.consumeFallbackNoticeIfNeeded(context, isLiveApiActive = false)
+                        ?: "ఇప్పుడు ఫ్రీ కోటా నిండిపోయింది అండీ, కాసేపు Android సాఫ్ట్ వాయిస్ లో మాట్లాడుతాను. కోటా రాగానే మళ్ళీ డెస్పినా వాయిస్ కి మారుతాను."
+                    AiraSafety.logActivity("429 కోటా పరిమితి - Android TTS కి మారాను")
+                    speak(msg, addToChat = true, mood = detectedMood)
                 }
             )
         }
@@ -1051,6 +1072,7 @@ fun AiraScreen() {
             ) {
                 Text("Aira", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1C1917))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val inFallback = UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = false)
                     Box(
                         modifier = Modifier
                             .size(8.dp)
@@ -1058,6 +1080,7 @@ fun AiraScreen() {
                             .background(
                                 when {
                                     isMuted -> Color(0xFFF59E0B)
+                                    inFallback -> Color(0xFFF59E0B)
                                     handsFreeActive -> Color(0xFF16A34A)
                                     safeModeEnabled -> Color(0xFF3B82F6)
                                     else -> Color(0xFFA8A29E)
@@ -1069,6 +1092,7 @@ fun AiraScreen() {
                         text = when {
                             isMuted -> "Muted"
                             isListening -> "Mic ON"
+                            inFallback -> "Soft Voice Backup"
                             handsFreeActive -> "Hands-Free"
                             safeModeEnabled -> "Kids Mode ON"
                             else -> selectedVoiceName
@@ -1500,6 +1524,7 @@ fun AiraScreen() {
                                 .clickable {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     selectedVoiceName = opt.id
+                                    UsageQuotaManager.setSelectedVoice(context, opt.id)
                                     prefs.edit().putString("selected_gemini_voice", opt.id).apply()
                                     voicePreviewStatus = "${opt.label} సేవ్ అయింది"
                                 }
@@ -1518,19 +1543,28 @@ fun AiraScreen() {
                             TextButton(
                                 onClick = {
                                     if (!voiceTestLoading) {
-                                        voiceTestLoading = true
-                                        voicePreviewStatus = "${opt.id} లోడ్ అవుతోంది..."
-                                        scope.launch {
-                                            val res = AiChatHelper.previewVoice(sampleLine, opt.id)
-                                            voiceTestLoading = false
-                                            when (res) {
-                                                is AiResult.Success -> {
-                                                    voicePreviewStatus = "వినిపిస్తోంది: ${opt.label}"
-                                                    speak(sampleLine, addToChat = false, realAudioBase64 = res.audioBase64)
-                                                }
-                                                is AiResult.Error -> {
-                                                    voicePreviewStatus = "Phone TTS తో వినిపిస్తోంది (${res.message})"
-                                                    speak(sampleLine, addToChat = false, mood = UserMood.CALM)
+                                        if (UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = false)) {
+                                            voicePreviewStatus = "కోటా పరిమితి వల్ల Phone Soft Voice వినిపిస్తోంది"
+                                            speak(sampleLine, addToChat = false, mood = UserMood.CALM)
+                                        } else {
+                                            voiceTestLoading = true
+                                            voicePreviewStatus = "${opt.id} లోడ్ అవుతోంది..."
+                                            scope.launch {
+                                                UsageQuotaManager.recordTtsRequest(context)
+                                                val res = AiChatHelper.previewVoice(sampleLine, opt.id)
+                                                voiceTestLoading = false
+                                                when (res) {
+                                                    is AiResult.Success -> {
+                                                        voicePreviewStatus = "వినిపిస్తోంది: ${opt.label}"
+                                                        speak(sampleLine, addToChat = false, realAudioBase64 = res.audioBase64)
+                                                    }
+                                                    is AiResult.Error -> {
+                                                        if (res.isRateLimit) {
+                                                            UsageQuotaManager.report429RateLimit()
+                                                        }
+                                                        voicePreviewStatus = "Phone TTS తో వినిపిస్తోంది (${res.message})"
+                                                        speak(sampleLine, addToChat = false, mood = UserMood.CALM)
+                                                    }
                                                 }
                                             }
                                         }
@@ -1586,6 +1620,7 @@ fun AiraScreen() {
                                     voiceTestLoading = true
                                     voiceTestStatus = "${opt.label} లోడ్ అవుతోంది..."
                                     scope.launch {
+                                        UsageQuotaManager.recordTtsRequest(context)
                                         val res = AiChatHelper.previewVoice(combinedSample, opt.id)
                                         voiceTestLoading = false
                                         when (res) {
@@ -1594,6 +1629,7 @@ fun AiraScreen() {
                                                 speak(combinedSample, addToChat = false, realAudioBase64 = res.audioBase64)
                                             }
                                             is AiResult.Error -> {
+                                                if (res.isRateLimit) UsageQuotaManager.report429RateLimit()
                                                 voiceTestStatus = "${opt.label}: ${res.message}"
                                             }
                                         }
@@ -1653,6 +1689,7 @@ fun AiraScreen() {
     }
 
     if (showSettingsDialog) {
+        val usage = UsageQuotaManager.getUsageSummary(context, isLiveApiActive = false)
         AlertDialog(
             onDismissRequest = { showSettingsDialog = false },
             title = { Text("⚙️ సెట్టింగ్స్") },
@@ -1663,7 +1700,7 @@ fun AiraScreen() {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("🎙️ Real Voice (Gemini)")
+                        Text("🎙️ Real Voice (Despina)")
                         Switch(checked = realVoiceEnabled, onCheckedChange = { realVoiceEnabled = it })
                     }
                     Row(
@@ -1681,6 +1718,29 @@ fun AiraScreen() {
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("🎵 వాయిస్ ఎంచుకోండి ($selectedVoiceName)") }
+
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFF3EFEA),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            Text("📊 ఈ రోజు వాడకం (Usage Today)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("• Chat (ఈ నిమిషం): ${usage.chatRpmUsed} / ${usage.chatRpmLimit}", fontSize = 12.sp)
+                            Text("• Chat (ఈ రోజు): ${usage.chatRpdUsed}", fontSize = 12.sp)
+                            Text("• Despina TTS (ఈ రోజు): ${usage.ttsRpdUsed} / ${usage.ttsRpdLimit}", fontSize = 12.sp)
+                            Text(
+                                text = if (usage.isInFallbackMode) {
+                                    "• స్థితి: Android Soft Voice (${usage.cooldownSecondsLeft}s లో మళ్ళీ Despina)"
+                                } else {
+                                    "• స్థితి: $selectedVoiceName Active"
+                                },
+                                fontSize = 12.sp,
+                                color = if (usage.isInFallbackMode) Color(0xFFD97706) else Color(0xFF16A34A)
+                            )
+                        }
+                    }
+
                     Text(
                         text = "💡 \"కిడ్స్ మోడ్ ఆన్ చేయి\" అని వాయిస్‌తో చెప్పవచ్చు.",
                         fontSize = 12.sp,
@@ -2064,7 +2124,6 @@ private fun isNetworkAvailable(context: Context): Boolean {
         val caps = cm.getNetworkCapabilities(net) ?: return false
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     } catch (_: SecurityException) {
-        // If ACCESS_NETWORK_STATE isn't declared in Manifest, allow network call and handle errors there
         true
     } catch (_: Exception) {
         true
@@ -2089,7 +2148,7 @@ private fun executePendingAction(
         is PendingAction.SendWhatsApp -> {
             val digits = action.contact.phone.filter { it.isDigit() }
             val formatted = if (digits.length == 10) "91$digits" else digits
-            val url = "https:" + "//wa.me/$formatted?text=${Uri.encode(action.message)}"
+            val url = "https:" + "//" + "wa.me/$formatted?text=${Uri.encode(action.message)}"
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             AiraSafety.logActivity("${action.contact.name} కి వాట్సాప్ ఓపెన్ చేశాను")
             speak("వాట్సాప్ ఓపెన్ చేస్తున్నాను. Send నొక్కండి.", false)
@@ -2181,7 +2240,7 @@ private fun getBestLocationLink(context: Context): String {
         val net = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
         val best = gps ?: net
         if (best != null) {
-            "https:" + "//[maps.google.com/?q=$](https://maps.google.com/?q=$){best.latitude},${best.longitude}"
+            "https:" + "//" + "maps.google.com/?q=" + best.latitude + "," + best.longitude
         } else {
             "లొకేషన్ అందుబాటులో లేదు"
         }
