@@ -41,6 +41,55 @@ object AiChatHelper {
         return sb.toString()
     }
 
+    suspend fun previewVoice(
+        text: String,
+        voiceName: String,
+        mood: UserMood = UserMood.CALM
+    ): AiResult = withContext(Dispatchers.IO) {
+        var conn: HttpURLConnection? = null
+        try {
+            val url = URL(WORKER_URL)
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 5000
+                readTimeout = 25000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+            }
+
+            val payload = JSONObject().apply {
+                put("action", "tts_preview")
+                put("text", text)
+                put("voiceName", voiceName)
+                put("mood", mood.name)
+            }
+
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+                writer.flush()
+            }
+
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+            val json = JSONObject(body)
+
+            if (code in 200..299) {
+                val audio = json.optString("audioBase64", "")
+                if (audio.isNotEmpty()) AiResult.Success(text, audio)
+                else AiResult.Error("వాయిస్ రాలేదు.")
+            } else if (code == 429) {
+                AiResult.Error("ఈ రోజు Gemini వాయిస్ పరిమితి (10/day) అయిపోయింది.")
+            } else {
+                AiResult.Error("వాయిస్ లోడ్ కాలేదు ($code).")
+            }
+        } catch (e: Exception) {
+            AiResult.Error("నెట్‌వర్క్ సమస్య (${e.javaClass.simpleName})")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     suspend fun askGeminiStream(
         question: String,
         recentTurns: List<ChatTurn> = emptyList(),
