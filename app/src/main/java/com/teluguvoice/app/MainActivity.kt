@@ -789,7 +789,7 @@ fun AiraScreen() {
                         onFirstToken = { firstTokMs ->
                             slowFallbackJob.cancel()
                             val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
-                            Log.d("AiraLatency", "STT: ${sttMs}ms \vert{} AI 1st Token:${firstTokMs}ms")
+                            Log.d("AiraLatency", "STT: ${sttMs}ms - AI 1st Token:${firstTokMs}ms")
                         },
                         onSentence = { sentence ->
                             isThinkingAi = false
@@ -812,7 +812,7 @@ fun AiraScreen() {
 
                             val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
                             val totalToFirstAudio = if (speechEndTimeMs > 0L) System.currentTimeMillis() - speechEndTimeMs else firstTokMs
-                            AiraSafety.logActivity("⚡ STT:${sttMs}ms | Token:${firstTokMs}ms \vert{} Reply:${totalToFirstAudio}ms")
+                            AiraSafety.logActivity("⚡ STT:${sttMs}ms - Token:${firstTokMs}ms - Reply:${totalToFirstAudio}ms")
 
                             val trimmedReply = fullReply.trimStart()
                             if (trimmedReply.startsWith("{") || trimmedReply.startsWith("```")) {
@@ -2069,7 +2069,7 @@ private fun executePendingAction(
         is PendingAction.SendWhatsApp -> {
             val digits = action.contact.phone.filter { it.isDigit() }
             val formatted = if (digits.length == 10) "91$digits" else digits
-            val url = "[https://wa.me/$formatted?text=$](https://wa.me/$formatted?text=$){Uri.encode(action.message)}"
+            val url = "https:" + "//wa.me/$formatted?text=${Uri.encode(action.message)}"
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             AiraSafety.logActivity("${action.contact.name} కి వాట్సాప్ ఓపెన్ చేశాను")
             speak("వాట్సాప్ ఓపెన్ చేస్తున్నాను. Send నొక్కండి.", false)
@@ -2160,7 +2160,7 @@ private fun getBestLocationLink(context: Context): String {
         val net = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
         val best = gps ?: net
         if (best != null) {
-            "[https://maps.google.com/?q=$](https://maps.google.com/?q=$){best.latitude},${best.longitude}"
+            "https:" + "//[maps.google.com/?q=$](https://maps.google.com/?q=$){best.latitude},${best.longitude}"
         } else {
             "లొకేషన్ అందుబాటులో లేదు"
         }
