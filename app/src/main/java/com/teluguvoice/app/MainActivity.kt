@@ -6,6 +6,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.hardware.camera2.CameraManager
 import android.location.LocationManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +21,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import android.telephony.SmsManager
+import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -75,6 +79,7 @@ fun AiraScreen() {
 
     var safeModeEnabled by remember { mutableStateOf(true) }
     var onlineAiEnabled by remember { mutableStateOf(false) }
+    var realVoiceEnabled by remember { mutableStateOf(true) }
     var showOnlineAiConsent by remember { mutableStateOf(false) }
     var showMicConsent by remember { mutableStateOf(false) }
     var showFeedbackDialog by remember { mutableStateOf(false) }
@@ -101,6 +106,7 @@ fun AiraScreen() {
     var ttsReady by remember { mutableStateOf(false) }
     var teluguVoices by remember { mutableStateOf<List<Voice>>(emptyList()) }
     var voiceIndex by remember { mutableIntStateOf(0) }
+    var activeAudioTrack by remember { mutableStateOf<AudioTrack?>(null) }
 
     val tts = remember {
         var engine: TextToSpeech? = null
@@ -120,12 +126,57 @@ fun AiraScreen() {
         engine
     }
 
-    fun speak(text: String, addToChat: Boolean = false, mood: UserMood = UserMood.CALM) {
+    fun stopAllAudio() {
+        if (ttsReady) tts.stop()
+        try {
+            activeAudioTrack?.stop()
+            activeAudioTrack?.release()
+        } catch (_: Exception) { }
+        activeAudioTrack = null
+    }
+
+    fun speak(
+        text: String,
+        addToChat: Boolean = false,
+        mood: UserMood = UserMood.CALM,
+        realAudioBase64: String = ""
+    ) {
+        stopAllAudio()
         statusText = text
         if (addToChat) {
             chatMessages.add(ChatTurn(isUser = false, text = text))
             if (chatMessages.size > 12) chatMessages.removeAt(0)
         }
+
+        if (realAudioBase64.isNotEmpty()) {
+            try {
+                val pcmBytes = Base64.decode(realAudioBase64, Base64.DEFAULT)
+                if (pcmBytes.size > 100) {
+                    val track = AudioTrack.Builder()
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build()
+                        )
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .setSampleRate(24000)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                .build()
+                        )
+                        .setBufferSizeInBytes(pcmBytes.size.coerceAtLeast(4096))
+                        .setTransferMode(AudioTrack.MODE_STATIC)
+                        .build()
+                    track.write(pcmBytes, 0, pcmBytes.size)
+                    track.play()
+                    activeAudioTrack = track
+                    return
+                }
+            } catch (_: Exception) { }
+        }
+
         if (ttsReady) {
             when (mood) {
                 UserMood.SAD, UserMood.LONELY -> {
@@ -382,7 +433,8 @@ fun AiraScreen() {
                             question = cmd.rawText,
                             recentTurns = chatMessages.dropLast(1),
                             kidsMode = safeModeEnabled,
-                            mood = detectedMood
+                            mood = detectedMood,
+                            wantVoice = realVoiceEnabled
                         )
                         isThinkingAi = false
                         when (result) {
@@ -392,7 +444,12 @@ fun AiraScreen() {
                                 val extraBreak = if (aiChatCount % 8 == 0) {
                                     " మనం చాలాసేపు మాట్లాడుకున్నాం, కాసేపు విశ్రాంతి తీసుకోండి లేదా బయట తిరిగి రండి."
                                 } else ""
-                                speak(result.reply + extraBreak, addToChat = true, mood = detectedMood)
+                                speak(
+                                    text = result.reply + extraBreak,
+                                    addToChat = true,
+                                    mood = detectedMood,
+                                    realAudioBase64 = result.audioBase64
+                                )
                             }
                             is AiResult.Error -> speak(result.message, addToChat = true, mood = detectedMood)
                         }
@@ -411,7 +468,7 @@ fun AiraScreen() {
             showMicConsent = true
             return
         }
-        if (ttsReady) tts.stop()
+        stopAllAudio()
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "te-IN")
@@ -448,6 +505,7 @@ fun AiraScreen() {
 
     DisposableEffect(Unit) {
         onDispose {
+            stopAllAudio()
             speechRecognizer.destroy()
             tts.shutdown()
         }
@@ -499,7 +557,7 @@ fun AiraScreen() {
                 safeModeEnabled = !safeModeEnabled
                 speak(if (safeModeEnabled) "సేఫ్ మోడ్ ఆన్ అయింది." else "సేఫ్ మోడ్ ఆఫ్ అయింది.")
             }) {
-                Text(if (safeModeEnabled) "👶 Safe: ON" else "👶 Safe: OFF", fontSize = 12.sp)
+                Text(if (safeModeEnabled) "👶 Safe: ON" else "👶 Safe: OFF", fontSize = 11.sp)
             }
 
             TextButton(onClick = {
@@ -509,11 +567,18 @@ fun AiraScreen() {
                     speak("ఆన్‌లైన్ ఏఐ ఆఫ్ అయింది.")
                 }
             }) {
-                Text(if (onlineAiEnabled) "🤖 AI: ON" else "🤖 AI: OFF", fontSize = 12.sp)
+                Text(if (onlineAiEnabled) "🤖 AI: ON" else "🤖 AI: OFF", fontSize = 11.sp)
+            }
+
+            TextButton(onClick = {
+                realVoiceEnabled = !realVoiceEnabled
+                speak(if (realVoiceEnabled) "రియల్ వాయిస్ ఆన్ అయింది." else "ఫోన్ వాయిస్ ఆన్ అయింది.")
+            }) {
+                Text(if (realVoiceEnabled) "🎙️ Real: ON" else "🎙️ Real: OFF", fontSize = 11.sp)
             }
 
             TextButton(onClick = { showFeedbackDialog = true }) {
-                Text("💬 సమస్య", fontSize = 12.sp)
+                Text("💬", fontSize = 13.sp)
             }
         }
 
@@ -742,7 +807,7 @@ fun AiraScreen() {
             }
 
             OutlinedButton(onClick = {
-                if (ttsReady) tts.stop()
+                stopAllAudio()
                 statusText = "ఆపాను."
             }) { Text("⏹️ ఆపు") }
         }
