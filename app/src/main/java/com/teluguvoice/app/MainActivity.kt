@@ -211,6 +211,7 @@ fun AiraScreen() {
     val chatMessages = remember { mutableStateListOf<ChatTurn>() }
     val localConvContext = remember { LocalConversationContext() }
     val commandQueue = remember { mutableStateListOf<ParsedCommand>() }
+    var shortConvSummary by remember { mutableStateOf("") }
 
     var activeAlert by remember { mutableStateOf<AiraAlert?>(null) }
     var showCrisisCard by remember { mutableStateOf(false) }
@@ -229,9 +230,12 @@ fun AiraScreen() {
     var activeAudioTrack by remember { mutableStateOf<AudioTrack?>(null) }
     var audioDoneJob by remember { mutableStateOf<Job?>(null) }
 
+    val liveManager = remember { GeminiLiveManager(context) }
     val speechRecognizer = remember { SpeechRecognizer.createSpeechRecognizer(context) }
     var startListeningRef by remember { mutableStateOf<(() -> Unit)?>(null) }
     var processNextQueueRef by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var activeLiveQuestion by remember { mutableStateOf("") }
+    var activeLiveMood by remember { mutableStateOf(UserMood.CALM) }
 
     val tts = remember {
         var engine: TextToSpeech? = null
@@ -286,10 +290,15 @@ fun AiraScreen() {
         engine
     }
 
+    LaunchedEffect(Unit) {
+        LocalVoiceCache.warmOneMissingPhraseInBackground(context, selectedVoiceName)
+    }
+
     fun stopAllAudio() {
         audioDoneJob?.cancel()
         audioDoneJob = null
         isSpeaking = false
+        liveManager.stopPlayback()
         if (ttsReady) {
             try { tts.stop() } catch (_: Exception) { }
         }
@@ -327,6 +336,40 @@ fun AiraScreen() {
         tts.speak(chosen, TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
     }
 
+    fun playPcmBytes(pcmBytes: ByteArray) {
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(24000)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(pcmBytes.size.coerceAtLeast(4096))
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+        track.write(pcmBytes, 0, pcmBytes.size)
+        track.play()
+        activeAudioTrack = track
+        isSpeaking = true
+
+        val durationMs = (pcmBytes.size.toLong() * 1000L) / 48000L
+        audioDoneJob = scope.launch {
+            delay(durationMs + 350L)
+            isSpeaking = false
+            lastSpeechTimeMs = System.currentTimeMillis()
+            if (handsFreeActive && !isMuted && !isCountingDown && !isListening) {
+                startListeningRef?.invoke()
+            }
+        }
+    }
+
     fun speak(
         text: String,
         addToChat: Boolean = false,
@@ -340,41 +383,23 @@ fun AiraScreen() {
             if (chatMessages.size > 12) chatMessages.removeAt(0)
         }
 
+        // Step 3: Reuse locally cached Despina audio for common short phrases (0 API calls)
+        if (realAudioBase64.isEmpty()) {
+            val cachedBytes = LocalVoiceCache.getCachedPcmBytes(context, text)
+            if (cachedBytes != null) {
+                try {
+                    playPcmBytes(cachedBytes)
+                    return
+                } catch (_: Exception) { }
+            }
+        }
+
         if (realAudioBase64.isNotEmpty()) {
             try {
                 val pcmBytes = Base64.decode(realAudioBase64, Base64.DEFAULT)
                 if (pcmBytes.size > 100) {
-                    val track = AudioTrack.Builder()
-                        .setAudioAttributes(
-                            AudioAttributes.Builder()
-                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
-                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                .build()
-                        )
-                        .setAudioFormat(
-                            AudioFormat.Builder()
-                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                                .setSampleRate(24000)
-                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                                .build()
-                        )
-                        .setBufferSizeInBytes(pcmBytes.size.coerceAtLeast(4096))
-                        .setTransferMode(AudioTrack.MODE_STATIC)
-                        .build()
-                    track.write(pcmBytes, 0, pcmBytes.size)
-                    track.play()
-                    activeAudioTrack = track
-                    isSpeaking = true
-
-                    val durationMs = (pcmBytes.size.toLong() * 1000L) / 48000L
-                    audioDoneJob = scope.launch {
-                        delay(durationMs + 350L)
-                        isSpeaking = false
-                        lastSpeechTimeMs = System.currentTimeMillis()
-                        if (handsFreeActive && !isMuted && !isCountingDown && !isListening) {
-                            startListeningRef?.invoke()
-                        }
-                    }
+                    LocalVoiceCache.savePcmBytes(context, text, pcmBytes)
+                    playPcmBytes(pcmBytes)
                     return
                 }
             } catch (_: Exception) { }
@@ -383,6 +408,213 @@ fun AiraScreen() {
         if (ttsReady) {
             applyMoodTts(mood)
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
+        }
+    }
+
+    fun updateCompactSummary(userQ: String, aiReply: String) {
+        val shortQ = userQ.take(55)
+        val shortA = aiReply.take(75)
+        shortConvSummary = "పాత మాట: $shortQ -$shortA"
+    }
+
+    fun buildCompactQuestion(userQ: String): String {
+        return if (shortConvSummary.isEmpty()) {
+            userQ
+        } else {
+            "[$shortConvSummary] Current question:$userQ"
+        }
+    }
+
+    fun runStreamingFallbackQuery(safeUserQuestion: String, detectedMood: UserMood) {
+        UsageQuotaManager.recordChatRequest(context)
+        val quotaNotice = UsageQuotaManager.consumeFallbackNoticeIfNeeded(context, isLiveApiActive = false)
+        if (quotaNotice != null) {
+            AiraSafety.logActivity("ఫ్రీ కోటా దగ్గరలో ఉంది - Android TTS కి మారాను")
+        }
+
+        isThinkingAi = true
+        firstAudioLogged = false
+        statusText = "ఆలోచిస్తున్నాను..."
+        playFillerSound()
+
+        var firstSentenceSpoken = false
+        var slowNotified = false
+        val slowFallbackJob = scope.launch {
+            delay(3000L)
+            if (isThinkingAi && !firstSentenceSpoken && ttsReady) {
+                slowNotified = true
+                applyMoodTts(detectedMood)
+                tts.speak("నెట్‌వర్క్ కొంచెం స్లోగా ఉంది, ఒక్క క్షణం...", TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
+            }
+        }
+
+        val compactPayload = buildCompactQuestion(safeUserQuestion)
+        scope.launch {
+            AiChatHelper.askGeminiStream(
+                question = compactPayload,
+                mood = detectedMood.name,
+                voiceName = selectedVoiceName,
+                onFirstToken = { firstTokMs ->
+                    slowFallbackJob.cancel()
+                    val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
+                    Log.d("AiraLatency", "STT: ${sttMs}ms - AI 1st Token:${firstTokMs}ms")
+                },
+                onSentence = { sentence ->
+                    isThinkingAi = false
+                    if (ttsReady) {
+                        applyMoodTts(detectedMood)
+                        if (!firstSentenceSpoken) {
+                            firstSentenceSpoken = true
+                            isSpeaking = true
+                            statusText = sentence
+                            if (quotaNotice != null) {
+                                tts.speak(quotaNotice, TextToSpeech.QUEUE_FLUSH, null, "aira_stream_chunk")
+                                tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "aira_stream_first")
+                            } else {
+                                tts.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, "aira_stream_first")
+                            }
+                        } else {
+                            tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "aira_stream_chunk")
+                        }
+                    }
+                },
+                onComplete = { fullReply, firstTokMs ->
+                    slowFallbackJob.cancel()
+                    isThinkingAi = false
+                    aiChatCount++
+
+                    val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
+                    val totalToFirstAudio = if (speechEndTimeMs > 0L) System.currentTimeMillis() - speechEndTimeMs else firstTokMs
+                    AiraSafety.logActivity("⚡ STT:${sttMs}ms - Token:${firstTokMs}ms - Reply:${totalToFirstAudio}ms")
+
+                    val trimmedReply = fullReply.trimStart()
+                    if (trimmedReply.startsWith("{") || trimmedReply.startsWith("```")) {
+                        when (val parsed = VoiceRouter.parseAndValidateAiResponse(
+                            rawAiText = fullReply,
+                            fromDirectUserVoice = true,
+                            context = localConvContext
+                        )) {
+                            is AiParsedResult.ActionCommands -> {
+                                commandQueue.clear()
+                                commandQueue.addAll(parsed.commands)
+                                processNextQueueRef?.invoke()
+                            }
+                            is AiParsedResult.ChatReply -> {
+                                localConvContext.addTurn(safeUserQuestion, parsed.replyText)
+                                updateCompactSummary(safeUserQuestion, parsed.replyText)
+                                speak(parsed.replyText, addToChat = true, mood = detectedMood)
+                            }
+                        }
+                    } else {
+                        localConvContext.addTurn(safeUserQuestion, fullReply)
+                        updateCompactSummary(safeUserQuestion, fullReply)
+                        val extraBreak = if (aiChatCount % 8 == 0) {
+                            " మనం చాలాసేపు మాట్లాడుకున్నాం, కాసేపు విశ్రాంతి తీసుకోండి."
+                        } else ""
+                        val finalDisplay = fullReply + extraBreak
+                        statusText = finalDisplay
+                        chatMessages.add(ChatTurn(isUser = false, text = finalDisplay))
+                        if (chatMessages.size > 12) chatMessages.removeAt(0)
+
+                        if (ttsReady) {
+                            if (!firstSentenceSpoken) {
+                                applyMoodTts(detectedMood)
+                                isSpeaking = true
+                                val spokenText = if (quotaNotice != null) "$quotaNotice $finalDisplay" else finalDisplay
+                                tts.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
+                            } else if (extraBreak.isNotEmpty()) {
+                                tts.speak(extraBreak, TextToSpeech.QUEUE_ADD, null, "aira_utt")
+                            } else {
+                                tts.speak("", TextToSpeech.QUEUE_ADD, null, "aira_utt")
+                            }
+                        }
+                    }
+                },
+                onError = { errMsg ->
+                    slowFallbackJob.cancel()
+                    isThinkingAi = false
+                    if (slowNotified) {
+                        speak("నెట్‌వర్క్ చాలా స్లోగా ఉంది. దయచేసి కొంచెం సేపు ఆగి అడగండి.", addToChat = true, mood = detectedMood)
+                    } else {
+                        speak(errMsg, addToChat = true, mood = detectedMood)
+                    }
+                },
+                onRateLimit = {
+                    slowFallbackJob.cancel()
+                    isThinkingAi = false
+                    UsageQuotaManager.report429RateLimit()
+                    val msg = UsageQuotaManager.consumeFallbackNoticeIfNeeded(context, isLiveApiActive = false)
+                        ?: "ఇప్పుడు ఫ్రీ కోటా నిండిపోయింది అండీ, కాసేపు Android సాఫ్ట్ వాయిస్ లో మాట్లాడుతాను. కోటా రాగానే మళ్ళీ డెస్పినా వాయిస్ కి మారుతాను."
+                    AiraSafety.logActivity("429 కోటా పరిమితి - Android TTS కి మారాను")
+                    speak(msg, addToChat = true, mood = detectedMood)
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        liveManager.setListener(object : GeminiLiveManager.Listener {
+            override fun onFirstAudio(latencyMs: Long) {
+                isThinkingAi = false
+                isSpeaking = true
+                AiraSafety.logActivity("🎙️ Live $selectedVoiceName: ${latencyMs}ms")
+            }
+
+            override fun onTranscriptChunk(text: String) {
+                if (text.isNotEmpty()) {
+                    statusText = text
+                }
+            }
+
+            override fun onTurnCompleted(fullText: String) {
+                isThinkingAi = false
+                isSpeaking = false
+                aiChatCount++
+                val display = if (fullText.isNotEmpty()) fullText else "సరే అండీ."
+                statusText = display
+                chatMessages.add(ChatTurn(isUser = false, text = display))
+                if (chatMessages.size > 12) chatMessages.removeAt(0)
+                localConvContext.addTurn(activeLiveQuestion, display)
+                updateCompactSummary(activeLiveQuestion, display)
+
+                lastSpeechTimeMs = System.currentTimeMillis()
+                if (handsFreeActive && !isMuted && !isCountingDown && !isListening) {
+                    mainHandler.postDelayed({
+                        if (handsFreeActive && !isMuted && !isCountingDown && !isListening && !isSpeaking && !isThinkingAi) {
+                            startListeningRef?.invoke()
+                        }
+                    }, 450L)
+                }
+            }
+
+            override fun onFallbackNeeded(reason: String, isRateLimit: Boolean) {
+                isThinkingAi = false
+                isSpeaking = false
+                AiraSafety.logActivity("Live Fallback -> Stream ($reason)")
+                runStreamingFallbackQuery(activeLiveQuestion, activeLiveMood)
+            }
+        })
+    }
+
+    fun runAiQuery(safeUserQuestion: String, detectedMood: UserMood) {
+        val useLive = realVoiceEnabled &&
+            !UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = true) &&
+            !safeUserQuestion.lowercase().let {
+                it.contains("వాతావరణం") || it.contains("weather") || it.contains("ఈరోజు") || it.contains("వార్తలు")
+            }
+
+        if (useLive) {
+            isThinkingAi = true
+            statusText = "డెస్పినా ఆలోచిస్తోంది..."
+            activeLiveQuestion = safeUserQuestion
+            activeLiveMood = detectedMood
+            liveManager.sendTextTurn(
+                promptText = buildCompactQuestion(safeUserQuestion),
+                voiceName = selectedVoiceName,
+                mood = detectedMood.name
+            )
+        } else {
+            runStreamingFallbackQuery(safeUserQuestion, detectedMood)
         }
     }
 
@@ -496,131 +728,8 @@ fun AiraScreen() {
         try { speechRecognizer.cancel() } catch (_: Exception) { }
         isListening = false
         stopAllAudio()
+        liveManager.disconnect()
         statusText = "సంభాషణ ఆపబడింది. మళ్ళీ ప్రారంభించడానికి గోళం నొక్కండి."
-    }
-
-    fun runAiQuery(safeUserQuestion: String, detectedMood: UserMood) {
-        UsageQuotaManager.recordChatRequest(context)
-        val quotaNotice = UsageQuotaManager.consumeFallbackNoticeIfNeeded(context, isLiveApiActive = false)
-        if (quotaNotice != null) {
-            AiraSafety.logActivity("ఫ్రీ కోటా దగ్గరలో ఉంది - Android TTS కి మారాను")
-        }
-
-        isThinkingAi = true
-        firstAudioLogged = false
-        statusText = "ఆలోచిస్తున్నాను..."
-        playFillerSound()
-
-        var firstSentenceSpoken = false
-        var slowNotified = false
-        val slowFallbackJob = scope.launch {
-            delay(3000L)
-            if (isThinkingAi && !firstSentenceSpoken && ttsReady) {
-                slowNotified = true
-                applyMoodTts(detectedMood)
-                tts.speak("నెట్‌వర్క్ కొంచెం స్లోగా ఉంది, ఒక్క క్షణం...", TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
-            }
-        }
-
-        scope.launch {
-            AiChatHelper.askGeminiStream(
-                question = safeUserQuestion,
-                mood = detectedMood.name,
-                voiceName = selectedVoiceName,
-                onFirstToken = { firstTokMs ->
-                    slowFallbackJob.cancel()
-                    val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
-                    Log.d("AiraLatency", "STT: ${sttMs}ms - AI 1st Token:${firstTokMs}ms")
-                },
-                onSentence = { sentence ->
-                    isThinkingAi = false
-                    if (ttsReady) {
-                        applyMoodTts(detectedMood)
-                        if (!firstSentenceSpoken) {
-                            firstSentenceSpoken = true
-                            isSpeaking = true
-                            statusText = sentence
-                            if (quotaNotice != null) {
-                                tts.speak(quotaNotice, TextToSpeech.QUEUE_FLUSH, null, "aira_stream_chunk")
-                                tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "aira_stream_first")
-                            } else {
-                                tts.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, "aira_stream_first")
-                            }
-                        } else {
-                            tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "aira_stream_chunk")
-                        }
-                    }
-                },
-                onComplete = { fullReply, firstTokMs ->
-                    slowFallbackJob.cancel()
-                    isThinkingAi = false
-                    aiChatCount++
-
-                    val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
-                    val totalToFirstAudio = if (speechEndTimeMs > 0L) System.currentTimeMillis() - speechEndTimeMs else firstTokMs
-                    AiraSafety.logActivity("⚡ STT:${sttMs}ms - Token:${firstTokMs}ms - Reply:${totalToFirstAudio}ms")
-
-                    val trimmedReply = fullReply.trimStart()
-                    if (trimmedReply.startsWith("{") || trimmedReply.startsWith("```")) {
-                        when (val parsed = VoiceRouter.parseAndValidateAiResponse(
-                            rawAiText = fullReply,
-                            fromDirectUserVoice = true,
-                            context = localConvContext
-                        )) {
-                            is AiParsedResult.ActionCommands -> {
-                                commandQueue.clear()
-                                commandQueue.addAll(parsed.commands)
-                                processNextQueueRef?.invoke()
-                            }
-                            is AiParsedResult.ChatReply -> {
-                                localConvContext.addTurn(safeUserQuestion, parsed.replyText)
-                                speak(parsed.replyText, addToChat = true, mood = detectedMood)
-                            }
-                        }
-                    } else {
-                        localConvContext.addTurn(safeUserQuestion, fullReply)
-                        val extraBreak = if (aiChatCount % 8 == 0) {
-                            " మనం చాలాసేపు మాట్లాడుకున్నాం, కాసేపు విశ్రాంతి తీసుకోండి."
-                        } else ""
-                        val finalDisplay = fullReply + extraBreak
-                        statusText = finalDisplay
-                        chatMessages.add(ChatTurn(isUser = false, text = finalDisplay))
-                        if (chatMessages.size > 12) chatMessages.removeAt(0)
-
-                        if (ttsReady) {
-                            if (!firstSentenceSpoken) {
-                                applyMoodTts(detectedMood)
-                                isSpeaking = true
-                                val spokenText = if (quotaNotice != null) "$quotaNotice $finalDisplay" else finalDisplay
-                                tts.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
-                            } else if (extraBreak.isNotEmpty()) {
-                                tts.speak(extraBreak, TextToSpeech.QUEUE_ADD, null, "aira_utt")
-                            } else {
-                                tts.speak("", TextToSpeech.QUEUE_ADD, null, "aira_utt")
-                            }
-                        }
-                    }
-                },
-                onError = { errMsg ->
-                    slowFallbackJob.cancel()
-                    isThinkingAi = false
-                    if (slowNotified) {
-                        speak("నెట్‌వర్క్ చాలా స్లోగా ఉంది. దయచేసి కొంచెం సేపు ఆగి అడగండి.", addToChat = true, mood = detectedMood)
-                    } else {
-                        speak(errMsg, addToChat = true, mood = detectedMood)
-                    }
-                },
-                onRateLimit = {
-                    slowFallbackJob.cancel()
-                    isThinkingAi = false
-                    UsageQuotaManager.report429RateLimit()
-                    val msg = UsageQuotaManager.consumeFallbackNoticeIfNeeded(context, isLiveApiActive = false)
-                        ?: "ఇప్పుడు ఫ్రీ కోటా నిండిపోయింది అండీ, కాసేపు Android సాఫ్ట్ వాయిస్ లో మాట్లాడుతాను. కోటా రాగానే మళ్ళీ డెస్పినా వాయిస్ కి మారుతాను."
-                    AiraSafety.logActivity("429 కోటా పరిమితి - Android TTS కి మారాను")
-                    speak(msg, addToChat = true, mood = detectedMood)
-                }
-            )
-        }
     }
 
     fun prepareParsedCommand(cmd: ParsedCommand) {
@@ -1020,6 +1129,7 @@ fun AiraScreen() {
                 try { HandsFreeMicService.stop(context) } catch (_: Exception) { }
             }
             stopAllAudio()
+            liveManager.disconnect()
             speechRecognizer.destroy()
             tts.shutdown()
         }
@@ -1072,7 +1182,7 @@ fun AiraScreen() {
             ) {
                 Text("Aira", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1C1917))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val inFallback = UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = false)
+                    val inFallback = UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = realVoiceEnabled)
                     Box(
                         modifier = Modifier
                             .size(8.dp)
@@ -1095,7 +1205,7 @@ fun AiraScreen() {
                             inFallback -> "Soft Voice Backup"
                             handsFreeActive -> "Hands-Free"
                             safeModeEnabled -> "Kids Mode ON"
-                            else -> selectedVoiceName
+                            else -> "$selectedVoiceName Live"
                         },
                         fontSize = 12.sp,
                         color = Color(0xFF78716C)
@@ -1689,7 +1799,7 @@ fun AiraScreen() {
     }
 
     if (showSettingsDialog) {
-        val usage = UsageQuotaManager.getUsageSummary(context, isLiveApiActive = false)
+        val usage = UsageQuotaManager.getUsageSummary(context, isLiveApiActive = realVoiceEnabled)
         AlertDialog(
             onDismissRequest = { showSettingsDialog = false },
             title = { Text("⚙️ సెట్టింగ్స్") },
@@ -1700,7 +1810,7 @@ fun AiraScreen() {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("🎙️ Real Voice (Despina)")
+                        Text("🎙️ Live Real Voice (Despina)")
                         Switch(checked = realVoiceEnabled, onCheckedChange = { realVoiceEnabled = it })
                     }
                     Row(
@@ -1726,14 +1836,15 @@ fun AiraScreen() {
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
                             Text("📊 ఈ రోజు వాడకం (Usage Today)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("• Live Voice Sessions: ${usage.liveSessionsToday}", fontSize = 12.sp)
                             Text("• Chat (ఈ నిమిషం): ${usage.chatRpmUsed} / ${usage.chatRpmLimit}", fontSize = 12.sp)
                             Text("• Chat (ఈ రోజు): ${usage.chatRpdUsed}", fontSize = 12.sp)
-                            Text("• Despina TTS (ఈ రోజు): ${usage.ttsRpdUsed} / ${usage.ttsRpdLimit}", fontSize = 12.sp)
+                            Text("• TTS Preview (ఈ రోజు): ${usage.ttsRpdUsed} / ${usage.ttsRpdLimit}", fontSize = 12.sp)
                             Text(
                                 text = if (usage.isInFallbackMode) {
                                     "• స్థితి: Android Soft Voice (${usage.cooldownSecondsLeft}s లో మళ్ళీ Despina)"
                                 } else {
-                                    "• స్థితి: $selectedVoiceName Active"
+                                    "• స్థితి: $selectedVoiceName Live Active"
                                 },
                                 fontSize = 12.sp,
                                 color = if (usage.isInFallbackMode) Color(0xFFD97706) else Color(0xFF16A34A)
@@ -2240,7 +2351,7 @@ private fun getBestLocationLink(context: Context): String {
         val net = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
         val best = gps ?: net
         if (best != null) {
-            "https:" + "//" + "maps.google.com/?q=" + best.latitude + "," + best.longitude
+            "https:" + "//" + "[maps.google.com/?q=](https://maps.google.com/?q=)" + best.latitude + "," + best.longitude
         } else {
             "లొకేషన్ అందుబాటులో లేదు"
         }
