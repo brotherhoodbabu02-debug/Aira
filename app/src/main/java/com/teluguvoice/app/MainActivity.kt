@@ -81,6 +81,8 @@ import kotlin.math.sin
 
 data class ContactMatch(val name: String, val phone: String)
 
+data class VoiceOption(val id: String, val label: String, val tag: String)
+
 enum class OrbState {
     IDLE,
     LISTENING,
@@ -116,6 +118,14 @@ private val AiraLightColors = lightColorScheme(
     onErrorContainer = Color(0xFF7F1D1D)
 )
 
+private val AIRA_VOICE_OPTIONS = listOf(
+    VoiceOption("Despina", "Despina (Female)", "Warm & Caring"),
+    VoiceOption("Aoede", "Aoede (Female)", "Sweet & Breezy"),
+    VoiceOption("Leda", "Leda (Female)", "Soft & Gentle"),
+    VoiceOption("Puck", "Puck (Male)", "Cheerful & Friendly"),
+    VoiceOption("Charon", "Charon (Male)", "Calm & Smooth")
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -138,6 +148,11 @@ fun AiraScreen() {
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val prefs = remember { context.getSharedPreferences("aira_prefs", Context.MODE_PRIVATE) }
+
+    var selectedVoiceName by remember {
+        mutableStateOf(prefs.getString("selected_gemini_voice", "Despina") ?: "Despina")
+    }
 
     var statusText by remember { mutableStateOf("మాట్లాడటానికి గోళం నొక్కండి") }
     var isListening by remember { mutableStateOf(false) }
@@ -161,6 +176,8 @@ fun AiraScreen() {
 
     var titleTapCount by remember { mutableIntStateOf(0) }
     var showVoiceTestScreen by remember { mutableStateOf(false) }
+    var showVoiceSettingsDialog by remember { mutableStateOf(false) }
+    var voicePreviewStatus by remember { mutableStateOf("") }
     var voiceTestStatus by remember { mutableStateOf("ఏదైనా ఒక వాయిస్ నొక్కి వినండి") }
     var voiceTestLoading by remember { mutableStateOf(false) }
 
@@ -272,16 +289,16 @@ fun AiraScreen() {
         if (!ttsReady) return
         when (mood) {
             UserMood.SAD, UserMood.LONELY -> {
-                tts.setSpeechRate(0.88f)
-                tts.setPitch(0.96f)
-            }
-            UserMood.HAPPY -> {
-                tts.setSpeechRate(1.05f)
+                tts.setSpeechRate(0.85f)
                 tts.setPitch(1.04f)
             }
+            UserMood.HAPPY -> {
+                tts.setSpeechRate(0.98f)
+                tts.setPitch(1.14f)
+            }
             UserMood.CALM -> {
-                tts.setSpeechRate(1.0f)
-                tts.setPitch(1.0f)
+                tts.setSpeechRate(0.93f)
+                tts.setPitch(1.10f)
             }
         }
     }
@@ -290,8 +307,8 @@ fun AiraScreen() {
         if (!ttsReady) return
         val fillers = listOf("హమ్మ్...", "సరే...")
         val chosen = fillers[(System.currentTimeMillis() % fillers.size).toInt()]
-        tts.setSpeechRate(1.05f)
-        tts.setPitch(1.0f)
+        tts.setSpeechRate(0.98f)
+        tts.setPitch(1.10f)
         tts.speak(chosen, TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
     }
 
@@ -674,6 +691,7 @@ fun AiraScreen() {
                             recentTurns = chatMessages.dropLast(1),
                             kidsMode = safeModeEnabled,
                             mood = detectedMood,
+                            voiceName = selectedVoiceName,
                             onFirstToken = { firstTokMs ->
                                 slowFallbackJob.cancel()
                                 val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
@@ -863,7 +881,6 @@ fun AiraScreen() {
             .padding(horizontal = 18.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top Bar: Menu (left) + Title (tap 5x for Voice Test) + Settings (right)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -913,7 +930,7 @@ fun AiraScreen() {
                             isMuted -> "Muted"
                             isListening -> "Mic ON"
                             handsFreeActive -> "Hands-Free"
-                            else -> "Ready"
+                            else -> selectedVoiceName
                         },
                         fontSize = 12.sp,
                         color = Color(0xFF78716C)
@@ -1081,7 +1098,6 @@ fun AiraScreen() {
             }
         }
 
-        // Center Area: Animated State-Driven Warm Gradient Orb
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -1163,7 +1179,6 @@ fun AiraScreen() {
             }
         }
 
-        // Bottom Controls
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1294,6 +1309,90 @@ fun AiraScreen() {
         }
     }
 
+    // Voice Settings Screen (Step 1)
+    if (showVoiceSettingsDialog) {
+        val sampleLine = "నమస్కారం అండీ! నేను మీ ఐరాని, ఈ రోజు మీకు ఎలా సహాయం చేయగలను?"
+        AlertDialog(
+            onDismissRequest = {
+                stopAllAudio()
+                showVoiceSettingsDialog = false
+            },
+            title = { Text("🎙️ వాయిస్ సెట్టింగ్స్") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (voicePreviewStatus.isNotEmpty()) {
+                        Text(voicePreviewStatus, fontSize = 12.sp, color = Color(0xFFE86A33))
+                    }
+                    AIRA_VOICE_OPTIONS.forEach { opt ->
+                        val isSelected = selectedVoiceName == opt.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (isSelected) Color(0xFFFFEDE3) else Color(0xFFF3EFEA))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isSelected) Color(0xFFE86A33) else Color(0xFFE2DDD5),
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    selectedVoiceName = opt.id
+                                    prefs.edit().putString("selected_gemini_voice", opt.id).apply()
+                                    voicePreviewStatus = "${opt.label} సేవ్ అయింది"
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isSelected) "✓ ${opt.label}" else opt.label,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp
+                                )
+                                Text(opt.tag, fontSize = 11.sp, color = Color(0xFF78716C))
+                            }
+                            TextButton(
+                                onClick = {
+                                    if (!voiceTestLoading) {
+                                        voiceTestLoading = true
+                                        voicePreviewStatus = "${opt.id} లోడ్ అవుతోంది..."
+                                        scope.launch {
+                                            val res = AiChatHelper.previewVoice(sampleLine, opt.id)
+                                            voiceTestLoading = false
+                                            when (res) {
+                                                is AiResult.Success -> {
+                                                    voicePreviewStatus = "వినిపిస్తోంది: ${opt.label}"
+                                                    speak(sampleLine, addToChat = false, realAudioBase64 = res.audioBase64)
+                                                }
+                                                is AiResult.Error -> {
+                                                    voicePreviewStatus = "Phone TTS తో వినిపిస్తోంది (${res.message})"
+                                                    speak(sampleLine, addToChat = false, mood = UserMood.CALM)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text("▶ Listen", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    stopAllAudio()
+                    showVoiceSettingsDialog = false
+                }) { Text("సరే") }
+            }
+        )
+    }
+
     // Hidden Family Voice Comparison Screen (5x tap on "Aira")
     if (showVoiceTestScreen) {
         val sampleSentences = listOf(
@@ -1304,13 +1403,6 @@ fun AiraScreen() {
             "అద్భుతం! మీ పని పూర్తయింది, ఇంకేమైనా సహాయం కావాలా?"
         )
         val combinedSample = sampleSentences.joinToString(" ... ")
-        val voiceOptions = listOf(
-            "Despina" to "Despina (Female - Warm)",
-            "Aoede" to "Aoede (Female - Sweet)",
-            "Leda" to "Leda (Female - Soft)",
-            "Puck" to "Puck (Male - Cheerful)",
-            "Charon" to "Charon (Male - Calm)"
-        )
 
         AlertDialog(
             onDismissRequest = {
@@ -1329,22 +1421,22 @@ fun AiraScreen() {
                         Text("${idx + 1}. $s", fontSize = 12.sp)
                     }
                     Spacer(Modifier.height(4.dp))
-                    voiceOptions.forEach { (voiceId, label) ->
+                    AIRA_VOICE_OPTIONS.forEach { opt ->
                         Button(
                             onClick = {
                                 if (!voiceTestLoading) {
                                     voiceTestLoading = true
-                                    voiceTestStatus = "$label లోడ్ అవుతోంది..."
+                                    voiceTestStatus = "${opt.label} లోడ్ అవుతోంది..."
                                     scope.launch {
-                                        val res = AiChatHelper.previewVoice(combinedSample, voiceId)
+                                        val res = AiChatHelper.previewVoice(combinedSample, opt.id)
                                         voiceTestLoading = false
                                         when (res) {
                                             is AiResult.Success -> {
-                                                voiceTestStatus = "ఇప్పుడు వినిపిస్తోంది: $label"
+                                                voiceTestStatus = "ఇప్పుడు వినిపిస్తోంది: ${opt.label}"
                                                 speak(combinedSample, addToChat = false, realAudioBase64 = res.audioBase64)
                                             }
                                             is AiResult.Error -> {
-                                                voiceTestStatus = "$label: ${res.message}"
+                                                voiceTestStatus = "${opt.label}: ${res.message}"
                                             }
                                         }
                                     }
@@ -1352,12 +1444,12 @@ fun AiraScreen() {
                             },
                             enabled = !voiceTestLoading,
                             modifier = Modifier.fillMaxWidth()
-                        ) { Text("▶ $label") }
+                        ) { Text("▶ ${opt.label} - ${opt.tag}") }
                     }
                     OutlinedButton(
                         onClick = {
-                            voiceTestStatus = "Phone Android TTS వినిపిస్తోంది..."
-                            speak(combinedSample, addToChat = false)
+                            voiceTestStatus = "Phone Android TTS (1.1x pitch) వినిపిస్తోంది..."
+                            speak(combinedSample, addToChat = false, mood = UserMood.CALM)
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("📱 Phone TTS (Offline Fallback)") }
@@ -1379,6 +1471,10 @@ fun AiraScreen() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
+                        onClick = { showMenuDialog = false; showVoiceSettingsDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("🎙️ వాయిస్ సెట్టింగ్స్ ($selectedVoiceName)") }
+                    OutlinedButton(
                         onClick = { showMenuDialog = false; showSosSetupDialog = true },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("🆘 ఫ్యామిలీ SOS సెటప్") }
@@ -1386,19 +1482,6 @@ fun AiraScreen() {
                         onClick = { showMenuDialog = false; showHistoryDialog = true },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("📋 చరిత్ర & స్పీడ్ లాగ్స్") }
-                    OutlinedButton(
-                        onClick = {
-                            showMenuDialog = false
-                            if (teluguVoices.isNotEmpty()) {
-                                voiceIndex = (voiceIndex + 1) % teluguVoices.size
-                                tts.voice = teluguVoices[voiceIndex]
-                                speak("కొత్త వాయిస్ సెట్ అయింది.")
-                            } else {
-                                speak("తెలుగు వాయిస్ ఒకటే ఉంది.")
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("🔊 వాయిస్ మార్చు") }
                     OutlinedButton(
                         onClick = { showMenuDialog = false; showFeedbackDialog = true },
                         modifier = Modifier.fillMaxWidth()
@@ -1459,6 +1542,13 @@ fun AiraScreen() {
                         Text("💬 తెలుగు Subtitles")
                         Switch(checked = subtitlesEnabled, onCheckedChange = { subtitlesEnabled = it })
                     }
+                    OutlinedButton(
+                        onClick = {
+                            showSettingsDialog = false
+                            showVoiceSettingsDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("🎵 వాయిస్ ఎంచుకోండి ($selectedVoiceName)") }
                 }
             },
             confirmButton = {
