@@ -32,6 +32,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -73,8 +75,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 data class ContactMatch(val name: String, val phone: String)
+
+enum class OrbState {
+    IDLE,
+    LISTENING,
+    THINKING,
+    SPEAKING
+}
 
 sealed class PendingAction {
     data class MakeCall(val contact: ContactMatch) : PendingAction()
@@ -135,6 +147,8 @@ fun AiraScreen() {
     var isMuted by remember { mutableStateOf(false) }
     var micServiceStarted by remember { mutableStateOf(false) }
     var lastSpeechTimeMs by remember { mutableLongStateOf(0L) }
+    var voiceRmsLevel by remember { mutableFloatStateOf(0f) }
+    var currentMood by remember { mutableStateOf(UserMood.CALM) }
 
     var speechEndTimeMs by remember { mutableLongStateOf(0L) }
     var sttDoneTimeMs by remember { mutableLongStateOf(0L) }
@@ -358,6 +372,7 @@ fun AiraScreen() {
                 if (silentMs >= 30_000L) {
                     handsFreeActive = false
                     isMuted = false
+                    voiceRmsLevel = 0f
                     try { speechRecognizer.stopListening() } catch (_: Exception) { }
                     isListening = false
                     statusText = "30 సెకన్లు నిశ్శబ్దం ఉన్నందున మైక్ ఆపబడింది."
@@ -422,6 +437,7 @@ fun AiraScreen() {
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         handsFreeActive = false
         isMuted = false
+        voiceRmsLevel = 0f
         try { speechRecognizer.stopListening() } catch (_: Exception) { }
         try { speechRecognizer.cancel() } catch (_: Exception) { }
         isListening = false
@@ -446,6 +462,7 @@ fun AiraScreen() {
         showLonelyCard = false
 
         val detectedMood = AiraSafety.detectMood(rawText)
+        currentMood = detectedMood
 
         when (val cmd = CommandHelper.parse(rawText)) {
             is VoiceCommand.CrisisSupport -> {
@@ -658,6 +675,7 @@ fun AiraScreen() {
                                 Log.d("AiraLatency", "STT: ${sttMs}ms | AI 1st Token: ${firstTokMs}ms")
                             },
                             onSentence = { sentence ->
+                                isThinkingAi = false
                                 if (ttsReady) {
                                     applyMoodTts(detectedMood)
                                     if (!firstSentenceSpoken) {
@@ -734,20 +752,25 @@ fun AiraScreen() {
         speechRecognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 isListening = true
+                voiceRmsLevel = 0.08f
                 statusText = "వింటున్నాను... మాట్లాడండి"
             }
             override fun onBeginningOfSpeech() {
                 lastSpeechTimeMs = System.currentTimeMillis()
             }
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onRmsChanged(rmsdB: Float) {
+                voiceRmsLevel = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
                 isListening = false
+                voiceRmsLevel = 0f
                 speechEndTimeMs = System.currentTimeMillis()
                 Log.d("AiraLatency", "End of speech detected")
             }
             override fun onError(error: Int) {
                 isListening = false
+                voiceRmsLevel = 0f
                 val withinSilenceLimit = System.currentTimeMillis() - lastSpeechTimeMs < 30_000L
                 if (handsFreeActive && !isMuted && withinSilenceLimit && !isSpeaking && !isThinkingAi) {
                     mainHandler.postDelayed({
@@ -763,6 +786,7 @@ fun AiraScreen() {
             }
             override fun onResults(results: Bundle?) {
                 isListening = false
+                voiceRmsLevel = 0f
                 sttDoneTimeMs = System.currentTimeMillis()
                 if (speechEndTimeMs > 0L) {
                     Log.d("AiraLatency", "STT time: ${sttDoneTimeMs - speechEndTimeMs}ms")
@@ -792,6 +816,7 @@ fun AiraScreen() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 handsFreeActive = false
                 isMuted = false
+                voiceRmsLevel = 0f
                 micServiceStarted = false
                 try { speechRecognizer.stopListening() } catch (_: Exception) { }
                 isListening = false
@@ -815,6 +840,13 @@ fun AiraScreen() {
             speechRecognizer.destroy()
             tts.shutdown()
         }
+    }
+
+    val orbState = when {
+        isThinkingAi -> OrbState.THINKING
+        isSpeaking -> OrbState.SPEAKING
+        isListening -> OrbState.LISTENING
+        else -> OrbState.IDLE
     }
 
     Column(
@@ -1036,7 +1068,7 @@ fun AiraScreen() {
             }
         }
 
-        // Center Area: Large Original Warm Gradient Orb (Static Layout)
+        // Center Area: Animated State-Driven Warm Gradient Orb
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -1044,79 +1076,30 @@ fun AiraScreen() {
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(230.dp)
-                        .clip(CircleShape)
-                        .clickable(enabled = !isThinkingAi) {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (isSpeaking) {
-                                handsFreeActive = true
-                                isMuted = false
-                                lastSpeechTimeMs = System.currentTimeMillis()
-                                startListening()
-                            } else if (!handsFreeActive) {
-                                handsFreeActive = true
-                                isMuted = false
-                                lastSpeechTimeMs = System.currentTimeMillis()
-                                startListening()
-                            } else if (isMuted) {
-                                isMuted = false
-                                lastSpeechTimeMs = System.currentTimeMillis()
-                                startListening()
-                            }
+                AnimatedAiraOrb(
+                    state = orbState,
+                    mood = currentMood,
+                    rmsLevel = voiceRmsLevel,
+                    enabled = !isThinkingAi,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (isSpeaking) {
+                            handsFreeActive = true
+                            isMuted = false
+                            lastSpeechTimeMs = System.currentTimeMillis()
+                            startListening()
+                        } else if (!handsFreeActive) {
+                            handsFreeActive = true
+                            isMuted = false
+                            lastSpeechTimeMs = System.currentTimeMillis()
+                            startListening()
+                        } else if (isMuted) {
+                            isMuted = false
+                            lastSpeechTimeMs = System.currentTimeMillis()
+                            startListening()
                         }
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        val radius = size.minDimension / 2f
-
-                        // Outer soft warm aura
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFFFFB27D).copy(alpha = 0.35f),
-                                    Color(0xFFFF8E72).copy(alpha = 0.12f),
-                                    Color.Transparent
-                                ),
-                                center = center,
-                                radius = radius
-                            ),
-                            radius = radius,
-                            center = center
-                        )
-
-                        // Main original warm coral-sunrise orb
-                        drawCircle(
-                            brush = Brush.linearGradient(
-                                colors = listOf(
-                                    Color(0xFFFFC978),
-                                    Color(0xFFFF885B),
-                                    Color(0xFFE85D75)
-                                ),
-                                start = Offset(size.width * 0.2f, size.height * 0.15f),
-                                end = Offset(size.width * 0.85f, size.height * 0.85f)
-                            ),
-                            radius = radius * 0.72f,
-                            center = center
-                        )
-
-                        // Inner sunlit highlight
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    Color(0xFFFFF7ED).copy(alpha = 0.75f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(center.x - radius * 0.22f, center.y - radius * 0.24f),
-                                radius = radius * 0.42f
-                            ),
-                            radius = radius * 0.72f,
-                            center = center
-                        )
                     }
-                }
+                )
 
                 Spacer(Modifier.height(14.dp))
 
@@ -1176,7 +1159,6 @@ fun AiraScreen() {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Text Input Pill with "+"
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -1265,6 +1247,7 @@ fun AiraScreen() {
                             startListening()
                         } else if (!isMuted) {
                             isMuted = true
+                            voiceRmsLevel = 0f
                             try { speechRecognizer.stopListening() } catch (_: Exception) { }
                             isListening = false
                             statusText = "మైక్ మ్యూట్ చేయబడింది"
@@ -1567,13 +1550,154 @@ fun AiraScreen() {
 }
 
 @Composable
+private fun AnimatedAiraOrb(
+    state: OrbState,
+    mood: UserMood,
+    rmsLevel: Float,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val infinite = rememberInfiniteTransition(label = "airaOrb")
+
+    // 1. Idle slow breathing
+    val breathScale by infinite.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.04f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "breath"
+    )
+
+    // 2. Listening volume smoothing
+    val smoothRms by animateFloatAsState(
+        targetValue = if (state == OrbState.LISTENING) rmsLevel else 0f,
+        animationSpec = tween(durationMillis = 90),
+        label = "rms"
+    )
+
+    // 3. Thinking gradient swirl
+    val swirlAngle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "swirl"
+    )
+
+    // 4. Speaking organic pulse
+    val speakWave by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "speak"
+    )
+
+    // Mood-aware warm color palette
+    val targetTop = when (mood) {
+        UserMood.HAPPY -> Color(0xFFFDE047)
+        UserMood.SAD, UserMood.LONELY -> Color(0xFFFDBA74)
+        UserMood.CALM -> Color(0xFFFFC978)
+    }
+    val targetMid = when (mood) {
+        UserMood.HAPPY -> Color(0xFFFB923C)
+        UserMood.SAD, UserMood.LONELY -> Color(0xFFE879F9)
+        UserMood.CALM -> Color(0xFFFF885B)
+    }
+    val targetBot = when (mood) {
+        UserMood.HAPPY -> Color(0xFFF43F5E)
+        UserMood.SAD, UserMood.LONELY -> Color(0xFFA78BFA)
+        UserMood.CALM -> Color(0xFFE85D75)
+    }
+
+    val cTop by animateColorAsState(targetTop, tween(600), label = "cTop")
+    val cMid by animateColorAsState(targetMid, tween(600), label = "cMid")
+    val cBot by animateColorAsState(targetBot, tween(600), label = "cBot")
+
+    val activeScale = when (state) {
+        OrbState.IDLE -> breathScale
+        OrbState.LISTENING -> 1.0f + smoothRms * 0.16f
+        OrbState.THINKING -> 0.98f + (breathScale - 0.96f) * 0.8f
+        OrbState.SPEAKING -> 1.0f + speakWave * 0.12f
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(238.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled) { onClick() }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val maxR = size.minDimension / 2f
+            val baseOrbR = maxR * 0.68f * activeScale
+
+            // Outer ripple / aura
+            val auraR = when (state) {
+                OrbState.LISTENING -> maxR * (0.76f + smoothRms * 0.24f)
+                OrbState.SPEAKING -> maxR * (0.78f + speakWave * 0.18f)
+                else -> maxR * (0.84f + (breathScale - 1f) * 0.4f)
+            }
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        cMid.copy(alpha = if (state == OrbState.IDLE) 0.26f else 0.42f),
+                        cTop.copy(alpha = 0.12f),
+                        Color.Transparent
+                    ),
+                    center = center,
+                    radius = auraR
+                ),
+                radius = auraR,
+                center = center
+            )
+
+            // Gradient direction (swirls smoothly when THINKING)
+            val angleRad = if (state == OrbState.THINKING) (swirlAngle * PI / 180.0) else (PI / 4.0)
+            val dx = (cos(angleRad) * baseOrbR).toFloat()
+            val dy = (sin(angleRad) * baseOrbR).toFloat()
+
+            drawCircle(
+                brush = Brush.linearGradient(
+                    colors = listOf(cTop, cMid, cBot),
+                    start = Offset(center.x - dx, center.y - dy),
+                    end = Offset(center.x + dx, center.y + dy)
+                ),
+                radius = baseOrbR,
+                center = center
+            )
+
+            // Sunlit specular highlight
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFFFFF7ED).copy(alpha = if (state == OrbState.SPEAKING) 0.85f else 0.7f),
+                        Color.Transparent
+                    ),
+                    center = Offset(center.x - baseOrbR * 0.28f, center.y - baseOrbR * 0.3f),
+                    radius = baseOrbR * 0.58f
+                ),
+                radius = baseOrbR,
+                center = center
+            )
+        }
+    }
+}
+
+@Composable
 private fun MicIcon(muted: Boolean, tint: Color, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         val stroke = w * 0.1f
 
-        // Mic capsule
         drawRoundRect(
             color = tint,
             topLeft = Offset(w * 0.34f, h * 0.14f),
@@ -1581,7 +1705,6 @@ private fun MicIcon(muted: Boolean, tint: Color, modifier: Modifier = Modifier) 
             cornerRadius = CornerRadius(w * 0.16f, w * 0.16f)
         )
 
-        // U-arc cradle
         drawArc(
             color = tint,
             startAngle = 0f,
@@ -1592,7 +1715,6 @@ private fun MicIcon(muted: Boolean, tint: Color, modifier: Modifier = Modifier) 
             style = Stroke(width = stroke, cap = StrokeCap.Round)
         )
 
-        // Stand stem
         drawLine(
             color = tint,
             start = Offset(w * 0.5f, h * 0.72f),
@@ -1601,7 +1723,6 @@ private fun MicIcon(muted: Boolean, tint: Color, modifier: Modifier = Modifier) 
             cap = StrokeCap.Round
         )
 
-        // Base
         drawLine(
             color = tint,
             start = Offset(w * 0.33f, h * 0.88f),
@@ -1610,7 +1731,6 @@ private fun MicIcon(muted: Boolean, tint: Color, modifier: Modifier = Modifier) 
             cap = StrokeCap.Round
         )
 
-        // Clear diagonal slash when muted
         if (muted) {
             drawLine(
                 color = tint,
