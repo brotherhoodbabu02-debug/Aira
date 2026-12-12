@@ -95,6 +95,7 @@ object AiChatHelper {
         recentTurns: List<ChatTurn> = emptyList(),
         kidsMode: Boolean = false,
         mood: UserMood = UserMood.CALM,
+        voiceName: String = "Despina",
         onFirstToken: (Long) -> Unit,
         onSentence: (String) -> Unit,
         onComplete: (String, Long) -> Unit,
@@ -119,6 +120,7 @@ object AiChatHelper {
                     put("stream", true)
                     put("wantVoice", false)
                     put("mood", mood.name)
+                    put("voiceName", voiceName)
                 }
 
                 OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -231,7 +233,8 @@ object AiChatHelper {
         recentTurns: List<ChatTurn> = emptyList(),
         kidsMode: Boolean = false,
         mood: UserMood = UserMood.CALM,
-        wantVoice: Boolean = false
+        wantVoice: Boolean = false,
+        voiceName: String = "Despina"
     ): AiResult = withContext(Dispatchers.IO) {
         var conn: HttpURLConnection? = null
         try {
@@ -248,6 +251,7 @@ object AiChatHelper {
                 put("question", buildContextualPrompt(question, recentTurns, kidsMode, mood))
                 put("wantVoice", wantVoice)
                 put("mood", mood.name)
+                put("voiceName", voiceName)
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
