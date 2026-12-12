@@ -73,9 +73,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
@@ -229,6 +231,7 @@ fun AiraScreen() {
     var teluguVoices by remember { mutableStateOf<List<Voice>>(emptyList()) }
     var activeAudioTrack by remember { mutableStateOf<AudioTrack?>(null) }
     var audioDoneJob by remember { mutableStateOf<Job?>(null) }
+    var ttsFetchJob by remember { mutableStateOf<Job?>(null) }
 
     val liveManager = remember { GeminiLiveManager(context) }
     val speechRecognizer = remember { SpeechRecognizer.createSpeechRecognizer(context) }
@@ -295,6 +298,8 @@ fun AiraScreen() {
     }
 
     fun stopAllAudio() {
+        ttsFetchJob?.cancel()
+        ttsFetchJob = null
         audioDoneJob?.cancel()
         audioDoneJob = null
         isSpeaking = false
@@ -374,7 +379,8 @@ fun AiraScreen() {
         text: String,
         addToChat: Boolean = false,
         mood: UserMood = UserMood.CALM,
-        realAudioBase64: String = ""
+        realAudioBase64: String = "",
+        allowCloudTts: Boolean = true
     ) {
         stopAllAudio()
         statusText = text
@@ -383,7 +389,7 @@ fun AiraScreen() {
             if (chatMessages.size > 12) chatMessages.removeAt(0)
         }
 
-        // Step 3: Reuse locally cached Despina audio for common short phrases (0 API calls)
+        // 1. Reuse locally cached Despina audio first (0ms, works offline too)
         if (realAudioBase64.isEmpty()) {
             val cachedBytes = LocalVoiceCache.getCachedPcmBytes(context, text)
             if (cachedBytes != null) {
@@ -394,6 +400,7 @@ fun AiraScreen() {
             }
         }
 
+        // 2. Direct base64 audio provided
         if (realAudioBase64.isNotEmpty()) {
             try {
                 val pcmBytes = Base64.decode(realAudioBase64, Base64.DEFAULT)
@@ -405,6 +412,42 @@ fun AiraScreen() {
             } catch (_: Exception) { }
         }
 
+        // 3. For phone commands & short replies, fetch Despina voice & cache locally if quota allows
+        val canTryDespinaTts = allowCloudTts &&
+            realVoiceEnabled &&
+            text.length <= 140 &&
+            isNetworkAvailable(context) &&
+            !UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = false)
+
+        if (canTryDespinaTts) {
+            isSpeaking = true
+            ttsFetchJob = scope.launch {
+                UsageQuotaManager.recordTtsRequest(context)
+                val res = withContext(Dispatchers.IO) {
+                    AiChatHelper.previewVoice(text, selectedVoiceName, mood.name)
+                }
+                if (res is AiResult.Success && res.audioBase64.isNotEmpty()) {
+                    try {
+                        val pcmBytes = Base64.decode(res.audioBase64, Base64.DEFAULT)
+                        if (pcmBytes.size > 100) {
+                            LocalVoiceCache.savePcmBytes(context, text, pcmBytes)
+                            playPcmBytes(pcmBytes)
+                            return@launch
+                        }
+                    } catch (_: Exception) { }
+                } else if (res is AiResult.Error && res.isRateLimit) {
+                    UsageQuotaManager.report429RateLimit()
+                }
+                isSpeaking = false
+                if (ttsReady) {
+                    applyMoodTts(mood)
+                    tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
+                }
+            }
+            return
+        }
+
+        // 4. Offline or quota-limit fallback: Android TTS
         if (ttsReady) {
             applyMoodTts(mood)
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
@@ -502,7 +545,7 @@ fun AiraScreen() {
                             is AiParsedResult.ChatReply -> {
                                 localConvContext.addTurn(safeUserQuestion, parsed.replyText)
                                 updateCompactSummary(safeUserQuestion, parsed.replyText)
-                                speak(parsed.replyText, addToChat = true, mood = detectedMood)
+                                speak(parsed.replyText, addToChat = true, mood = detectedMood, allowCloudTts = false)
                             }
                         }
                     } else {
@@ -534,9 +577,9 @@ fun AiraScreen() {
                     slowFallbackJob.cancel()
                     isThinkingAi = false
                     if (slowNotified) {
-                        speak("నెట్‌వర్క్ చాలా స్లోగా ఉంది. దయచేసి కొంచెం సేపు ఆగి అడగండి.", addToChat = true, mood = detectedMood)
+                        speak("నెట్‌వర్క్ చాలా స్లోగా ఉంది. దయచేసి కొంచెం సేపు ఆగి అడగండి.", addToChat = true, mood = detectedMood, allowCloudTts = false)
                     } else {
-                        speak(errMsg, addToChat = true, mood = detectedMood)
+                        speak(errMsg, addToChat = true, mood = detectedMood, allowCloudTts = false)
                     }
                 },
                 onRateLimit = {
@@ -546,7 +589,7 @@ fun AiraScreen() {
                     val msg = UsageQuotaManager.consumeFallbackNoticeIfNeeded(context, isLiveApiActive = false)
                         ?: "ఇప్పుడు ఫ్రీ కోటా నిండిపోయింది అండీ, కాసేపు Android సాఫ్ట్ వాయిస్ లో మాట్లాడుతాను. కోటా రాగానే మళ్ళీ డెస్పినా వాయిస్ కి మారుతాను."
                     AiraSafety.logActivity("429 కోటా పరిమితి - Android TTS కి మారాను")
-                    speak(msg, addToChat = true, mood = detectedMood)
+                    speak(msg, addToChat = true, mood = detectedMood, allowCloudTts = false)
                 }
             )
         }
@@ -958,7 +1001,8 @@ fun AiraScreen() {
                 speak(
                     "మీరు ఇప్పుడు చాలా కష్టమైన సమయంలో ఉన్నారని నాకు అర్థం అవుతోంది. దయచేసి ఒంటరిగా ఉండకండి — క్రింద ఉన్న బటన్‌తో Tele MANAS లేదా మీ కుటుంబ సభ్యులతో మాట్లాడండి.",
                     addToChat = true,
-                    mood = UserMood.SAD
+                    mood = UserMood.SAD,
+                    allowCloudTts = false
                 )
                 return
             }
@@ -1004,7 +1048,7 @@ fun AiraScreen() {
             }
 
             is RouteResult.OfflineChatUnavailable -> {
-                speak(route.politeTeluguReply, addToChat = true, mood = detectedMood)
+                speak(route.politeTeluguReply, addToChat = true, mood = detectedMood, allowCloudTts = false)
             }
 
             is RouteResult.NeedsAi -> {
@@ -1655,13 +1699,15 @@ fun AiraScreen() {
                                     if (!voiceTestLoading) {
                                         if (UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = false)) {
                                             voicePreviewStatus = "కోటా పరిమితి వల్ల Phone Soft Voice వినిపిస్తోంది"
-                                            speak(sampleLine, addToChat = false, mood = UserMood.CALM)
+                                            speak(sampleLine, addToChat = false, mood = UserMood.CALM, allowCloudTts = false)
                                         } else {
                                             voiceTestLoading = true
                                             voicePreviewStatus = "${opt.id} లోడ్ అవుతోంది..."
                                             scope.launch {
                                                 UsageQuotaManager.recordTtsRequest(context)
-                                                val res = AiChatHelper.previewVoice(sampleLine, opt.id)
+                                                val res = withContext(Dispatchers.IO) {
+                                                    AiChatHelper.previewVoice(sampleLine, opt.id)
+                                                }
                                                 voiceTestLoading = false
                                                 when (res) {
                                                     is AiResult.Success -> {
@@ -1673,7 +1719,7 @@ fun AiraScreen() {
                                                             UsageQuotaManager.report429RateLimit()
                                                         }
                                                         voicePreviewStatus = "Phone TTS తో వినిపిస్తోంది (${res.message})"
-                                                        speak(sampleLine, addToChat = false, mood = UserMood.CALM)
+                                                        speak(sampleLine, addToChat = false, mood = UserMood.CALM, allowCloudTts = false)
                                                     }
                                                 }
                                             }
@@ -1731,7 +1777,9 @@ fun AiraScreen() {
                                     voiceTestStatus = "${opt.label} లోడ్ అవుతోంది..."
                                     scope.launch {
                                         UsageQuotaManager.recordTtsRequest(context)
-                                        val res = AiChatHelper.previewVoice(combinedSample, opt.id)
+                                        val res = withContext(Dispatchers.IO) {
+                                            AiChatHelper.previewVoice(combinedSample, opt.id)
+                                        }
                                         voiceTestLoading = false
                                         when (res) {
                                             is AiResult.Success -> {
@@ -1753,7 +1801,7 @@ fun AiraScreen() {
                     OutlinedButton(
                         onClick = {
                             voiceTestStatus = "Phone Android TTS (1.1x pitch) వినిపిస్తోంది..."
-                            speak(combinedSample, addToChat = false, mood = UserMood.CALM)
+                            speak(combinedSample, addToChat = false, mood = UserMood.CALM, allowCloudTts = false)
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("📱 Phone TTS (Offline Fallback)") }
