@@ -159,6 +159,11 @@ fun AiraScreen() {
     var realVoiceEnabled by remember { mutableStateOf(true) }
     var subtitlesEnabled by remember { mutableStateOf(true) }
 
+    var titleTapCount by remember { mutableIntStateOf(0) }
+    var showVoiceTestScreen by remember { mutableStateOf(false) }
+    var voiceTestStatus by remember { mutableStateOf("ఏదైనా ఒక వాయిస్ నొక్కి వినండి") }
+    var voiceTestLoading by remember { mutableStateOf(false) }
+
     var showMenuDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showQuickActionsDialog by remember { mutableStateOf(false) }
@@ -858,7 +863,7 @@ fun AiraScreen() {
             .padding(horizontal = 18.dp, vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Top Bar: Menu (left) + Title + Settings (right)
+        // Top Bar: Menu (left) + Title (tap 5x for Voice Test) + Settings (right)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -878,7 +883,16 @@ fun AiraScreen() {
                 Icon(Icons.Default.Menu, contentDescription = "Menu", tint = Color(0xFF1C1917))
             }
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.clickable {
+                    titleTapCount++
+                    if (titleTapCount >= 5) {
+                        titleTapCount = 0
+                        showVoiceTestScreen = true
+                    }
+                }
+            ) {
                 Text("Aira", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1C1917))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -922,7 +936,6 @@ fun AiraScreen() {
             }
         }
 
-        // Alert / Safety / Pending Action area (only shown when active)
         if (showCrisisCard || showLonelyCard || activeAlert != null || pendingAction != null || disambiguationContacts.isNotEmpty()) {
             Column(
                 modifier = Modifier
@@ -1113,7 +1126,6 @@ fun AiraScreen() {
                     maxLines = 2
                 )
 
-                // Optional Telugu Subtitle Card
                 if (subtitlesEnabled && chatMessages.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
                     val lastUser = chatMessages.lastOrNull { it.isUser }?.text
@@ -1151,7 +1163,7 @@ fun AiraScreen() {
             }
         }
 
-        // Bottom Controls: Text Input Pill (+, placeholder) | Mute-Mic | Black Round X
+        // Bottom Controls
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1216,7 +1228,6 @@ fun AiraScreen() {
                 }
             }
 
-            // Mute / Unmute Mic Button (56dp touch target)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -1265,7 +1276,6 @@ fun AiraScreen() {
                 )
             }
 
-            // Black Round "X" Button to End Conversation (56dp touch target)
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -1284,7 +1294,84 @@ fun AiraScreen() {
         }
     }
 
-    // Menu Dialog (Top-Left)
+    // Hidden Family Voice Comparison Screen (5x tap on "Aira")
+    if (showVoiceTestScreen) {
+        val sampleSentences = listOf(
+            "నమస్కారం అండీ! నేను మీ ఐరాని, ఈ రోజు మీకు ఎలా సహాయం చేయగలను?",
+            "మీరు అస్సలు బాధపడకండి, నేను ఉన్నాను కదా, అన్నీ సర్దుకుంటాయి.",
+            "హైదరాబాద్‌లో ఈ రోజు వాతావరణం చాలా చల్లగా, ప్రశాంతంగా ఉంది.",
+            "భోజనం చేశారా అండీ? కాసేపు విశ్రాంతి తీసుకోండి, ఆరోగ్యం జాగ్రత్త.",
+            "అద్భుతం! మీ పని పూర్తయింది, ఇంకేమైనా సహాయం కావాలా?"
+        )
+        val combinedSample = sampleSentences.joinToString(" ... ")
+        val voiceOptions = listOf(
+            "Despina" to "Despina (Female - Warm)",
+            "Aoede" to "Aoede (Female - Sweet)",
+            "Leda" to "Leda (Female - Soft)",
+            "Puck" to "Puck (Male - Cheerful)",
+            "Charon" to "Charon (Male - Calm)"
+        )
+
+        AlertDialog(
+            onDismissRequest = {
+                stopAllAudio()
+                showVoiceTestScreen = false
+            },
+            title = { Text("🎙️ Family Voice Test (5 Samples)") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(voiceTestStatus, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFFE86A33))
+                    Text("ఈ 5 వాక్యాలు ప్రతి వాయిస్‌లో వినిపించబడతాయి:", fontSize = 12.sp, color = Color(0xFF78716C))
+                    sampleSentences.forEachIndexed { idx, s ->
+                        Text("${idx + 1}. $s", fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    voiceOptions.forEach { (voiceId, label) ->
+                        Button(
+                            onClick = {
+                                if (!voiceTestLoading) {
+                                    voiceTestLoading = true
+                                    voiceTestStatus = "$label లోడ్ అవుతోంది..."
+                                    scope.launch {
+                                        val res = AiChatHelper.previewVoice(combinedSample, voiceId)
+                                        voiceTestLoading = false
+                                        when (res) {
+                                            is AiResult.Success -> {
+                                                voiceTestStatus = "ఇప్పుడు వినిపిస్తోంది: $label"
+                                                speak(combinedSample, addToChat = false, realAudioBase64 = res.audioBase64)
+                                            }
+                                            is AiResult.Error -> {
+                                                voiceTestStatus = "$label: ${res.message}"
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            enabled = !voiceTestLoading,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("▶ $label") }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            voiceTestStatus = "Phone Android TTS వినిపిస్తోంది..."
+                            speak(combinedSample, addToChat = false)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("📱 Phone TTS (Offline Fallback)") }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    stopAllAudio()
+                    showVoiceTestScreen = false
+                }) { Text("మూయి") }
+            }
+        )
+    }
+
     if (showMenuDialog) {
         AlertDialog(
             onDismissRequest = { showMenuDialog = false },
@@ -1324,7 +1411,6 @@ fun AiraScreen() {
         )
     }
 
-    // Settings Dialog (Top-Right)
     if (showSettingsDialog) {
         AlertDialog(
             onDismissRequest = { showSettingsDialog = false },
@@ -1381,7 +1467,6 @@ fun AiraScreen() {
         )
     }
 
-    // "+" Quick Actions Dialog
     if (showQuickActionsDialog) {
         AlertDialog(
             onDismissRequest = { showQuickActionsDialog = false },
@@ -1559,7 +1644,6 @@ private fun AnimatedAiraOrb(
 ) {
     val infinite = rememberInfiniteTransition(label = "airaOrb")
 
-    // 1. Idle slow breathing
     val breathScale by infinite.animateFloat(
         initialValue = 0.96f,
         targetValue = 1.04f,
@@ -1570,14 +1654,12 @@ private fun AnimatedAiraOrb(
         label = "breath"
     )
 
-    // 2. Listening volume smoothing
     val smoothRms by animateFloatAsState(
         targetValue = if (state == OrbState.LISTENING) rmsLevel else 0f,
         animationSpec = tween(durationMillis = 90),
         label = "rms"
     )
 
-    // 3. Thinking gradient swirl
     val swirlAngle by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
@@ -1588,7 +1670,6 @@ private fun AnimatedAiraOrb(
         label = "swirl"
     )
 
-    // 4. Speaking organic pulse
     val speakWave by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -1599,7 +1680,6 @@ private fun AnimatedAiraOrb(
         label = "speak"
     )
 
-    // Mood-aware warm color palette
     val targetTop = when (mood) {
         UserMood.HAPPY -> Color(0xFFFDE047)
         UserMood.SAD, UserMood.LONELY -> Color(0xFFFDBA74)
@@ -1639,7 +1719,6 @@ private fun AnimatedAiraOrb(
             val maxR = size.minDimension / 2f
             val baseOrbR = maxR * 0.68f * activeScale
 
-            // Outer ripple / aura
             val auraR = when (state) {
                 OrbState.LISTENING -> maxR * (0.76f + smoothRms * 0.24f)
                 OrbState.SPEAKING -> maxR * (0.78f + speakWave * 0.18f)
@@ -1659,7 +1738,6 @@ private fun AnimatedAiraOrb(
                 center = center
             )
 
-            // Gradient direction (swirls smoothly when THINKING)
             val angleRad = if (state == OrbState.THINKING) (swirlAngle * PI / 180.0) else (PI / 4.0)
             val dx = (cos(angleRad) * baseOrbR).toFloat()
             val dy = (sin(angleRad) * baseOrbR).toFloat()
@@ -1674,7 +1752,6 @@ private fun AnimatedAiraOrb(
                 center = center
             )
 
-            // Sunlit specular highlight
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
