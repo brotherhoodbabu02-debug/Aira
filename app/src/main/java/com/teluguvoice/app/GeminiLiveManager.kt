@@ -39,6 +39,7 @@ class GeminiLiveManager(private val context: Context) {
     private var sessionResumptionHandle: String? = null
 
     private var pendingTurnText: String? = null
+    private var isTurnActive = false
     private var turnStartMs: Long = 0L
     private var firstAudioSent = false
     private val transcriptBuilder = StringBuilder()
@@ -46,8 +47,26 @@ class GeminiLiveManager(private val context: Context) {
     private var audioTrack: AudioTrack? = null
     private var listener: Listener? = null
 
+    private val timeoutRunnable = Runnable {
+        if (isTurnActive && !firstAudioSent) {
+            isTurnActive = false
+            pendingTurnText = null
+            disconnect()
+            listener?.onFallbackNeeded("Live timeout (5.5s)", false)
+        }
+    }
+
     fun setListener(l: Listener) {
         listener = l
+    }
+
+    private fun startTimeout() {
+        mainHandler.removeCallbacks(timeoutRunnable)
+        mainHandler.postDelayed(timeoutRunnable, 5500L)
+    }
+
+    private fun cancelTimeout() {
+        mainHandler.removeCallbacks(timeoutRunnable)
     }
 
     fun sendTextTurn(
@@ -63,8 +82,10 @@ class GeminiLiveManager(private val context: Context) {
 
         turnStartMs = System.currentTimeMillis()
         firstAudioSent = false
+        isTurnActive = true
         transcriptBuilder.clear()
         pendingTurnText = promptText
+        startTimeout()
 
         if (webSocket != null && isSetupComplete) {
             dispatchClientTurn(promptText)
@@ -84,13 +105,7 @@ class GeminiLiveManager(private val context: Context) {
                 if (tokenRes.isRateLimit) {
                     UsageQuotaManager.report429RateLimit()
                 }
-                val pending = pendingTurnText
-                pendingTurnText = null
-                if (pending != null) {
-                    mainHandler.post {
-                        listener?.onFallbackNeeded(tokenRes.error, tokenRes.isRateLimit)
-                    }
-                }
+                triggerFallbackIfActive("Token: ${tokenRes.error}", tokenRes.isRateLimit)
                 return@Thread
             }
 
@@ -104,6 +119,16 @@ class GeminiLiveManager(private val context: Context) {
                 override fun onOpen(ws: WebSocket, response: Response) {
                     val setupObj = JSONObject().apply {
                         put("model", tokenRes.model)
+                        put("generationConfig", JSONObject().apply {
+                            put("responseModalities", JSONArray().put("AUDIO"))
+                            put("speechConfig", JSONObject().apply {
+                                put("voiceConfig", JSONObject().apply {
+                                    put("prebuiltVoiceConfig", JSONObject().apply {
+                                        put("voiceName", tokenRes.voiceName)
+                                    })
+                                })
+                            })
+                        })
                         put("contextWindowCompression", JSONObject().apply {
                             put("slidingWindow", JSONObject())
                         })
@@ -126,6 +151,14 @@ class GeminiLiveManager(private val context: Context) {
                     isConnecting = false
                     isSetupComplete = false
                     webSocket = null
+                    triggerFallbackIfActive("Live closed $code: $reason", code == 429)
+                }
+
+                override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                    isConnecting = false
+                    isSetupComplete = false
+                    webSocket = null
+                    triggerFallbackIfActive("Live closed $code: $reason", code == 429)
                 }
 
                 override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
@@ -137,16 +170,21 @@ class GeminiLiveManager(private val context: Context) {
                     if (is429) {
                         UsageQuotaManager.report429RateLimit()
                     }
-                    val hadPending = pendingTurnText != null
-                    pendingTurnText = null
-                    if (hadPending) {
-                        mainHandler.post {
-                            listener?.onFallbackNeeded(t.message ?: "Live connection error", is429)
-                        }
-                    }
+                    triggerFallbackIfActive(t.message ?: "Live error ($httpCode)", is429)
                 }
             })
         }.start()
+    }
+
+    private fun triggerFallbackIfActive(reason: String, isRateLimit: Boolean) {
+        cancelTimeout()
+        if (isTurnActive) {
+            isTurnActive = false
+            pendingTurnText = null
+            mainHandler.post {
+                listener?.onFallbackNeeded(reason, isRateLimit)
+            }
+        }
     }
 
     private fun handleServerJson(raw: String, voiceName: String, mood: String) {
@@ -174,7 +212,6 @@ class GeminiLiveManager(private val context: Context) {
             }
 
             if (json.has("goAway")) {
-                // Server will close this socket soon; reconnect seamlessly with saved handle
                 webSocket?.close(1000, "goAway_refresh")
                 webSocket = null
                 isSetupComplete = false
@@ -197,7 +234,7 @@ class GeminiLiveManager(private val context: Context) {
                 }
 
                 if (sc.has("modelTurn")) {
-                    val mt = sc.getJSONObject("modelTurn")
+                    val mt = json.getJSONObject("serverContent").getJSONObject("modelTurn")
                     val parts = mt.optJSONArray("parts")
                     if (parts != null) {
                         for (i in 0 until parts.length()) {
@@ -220,6 +257,8 @@ class GeminiLiveManager(private val context: Context) {
                 }
 
                 if (sc.optBoolean("turnComplete", false)) {
+                    cancelTimeout()
+                    isTurnActive = false
                     pendingTurnText = null
                     val finalTxt = transcriptBuilder.toString().trim()
                     mainHandler.post { listener?.onTurnCompleted(finalTxt) }
@@ -284,6 +323,7 @@ class GeminiLiveManager(private val context: Context) {
         ensureAudioTrack()
         if (!firstAudioSent) {
             firstAudioSent = true
+            cancelTimeout()
             val lat = (System.currentTimeMillis() - turnStartMs).coerceAtLeast(0L)
             mainHandler.post { listener?.onFirstAudio(lat) }
         }
@@ -304,6 +344,8 @@ class GeminiLiveManager(private val context: Context) {
     }
 
     fun disconnect() {
+        cancelTimeout()
+        isTurnActive = false
         stopPlayback()
         isConnecting = false
         isSetupComplete = false
