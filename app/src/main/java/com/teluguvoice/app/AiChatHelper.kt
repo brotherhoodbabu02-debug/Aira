@@ -10,7 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 sealed class AiResult {
-    data class Success(val reply: String) : AiResult()
+    data class Success(val reply: String, val audioBase64: String = "") : AiResult()
     data class Error(val message: String) : AiResult()
 }
 
@@ -23,7 +23,8 @@ object AiChatHelper {
         question: String,
         recentTurns: List<ChatTurn> = emptyList(),
         kidsMode: Boolean = false,
-        mood: UserMood = UserMood.CALM
+        mood: UserMood = UserMood.CALM,
+        wantVoice: Boolean = true
     ): AiResult = withContext(Dispatchers.IO) {
         var conn: HttpURLConnection? = null
         try {
@@ -43,14 +44,16 @@ object AiChatHelper {
             val url = URL(WORKER_URL)
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 20000
-                readTimeout = 20000
+                connectTimeout = 25000
+                readTimeout = 30000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             }
 
             val bodyJson = JSONObject().apply {
                 put("question", contextPrompt.take(480))
+                put("wantVoice", wantVoice)
+                put("mood", mood.name)
             }.toString()
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -69,8 +72,9 @@ object AiChatHelper {
             if (code in 200..299) {
                 val json = JSONObject(responseText)
                 val reply = json.optString("reply", "").trim()
+                val audioBase64 = json.optString("audioBase64", "").trim()
                 if (reply.isNotEmpty()) {
-                    return@withContext AiResult.Success(reply)
+                    return@withContext AiResult.Success(reply, audioBase64)
                 }
                 return@withContext AiResult.Error("నాకు తెలియదు.")
             }
