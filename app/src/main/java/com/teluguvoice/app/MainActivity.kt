@@ -12,6 +12,8 @@ import android.media.AudioTrack
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.ContactsContract
 import android.provider.Settings
@@ -19,6 +21,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.telephony.SmsManager
 import android.util.Base64
@@ -40,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -72,10 +76,13 @@ class MainActivity : ComponentActivity() {
 fun AiraScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    var statusText by remember { mutableStateOf("మాట్లాడటానికి Speak బటన్ నొక్కండి") }
+    var statusText by remember { mutableStateOf("మాట్లాడటానికి Mic నొక్కండి (Hands-Free)") }
     var isListening by remember { mutableStateOf(false) }
+    var isSpeaking by remember { mutableStateOf(false) }
     var isThinkingAi by remember { mutableStateOf(false) }
+    var handsFreeActive by remember { mutableStateOf(false) }
 
     var safeModeEnabled by remember { mutableStateOf(true) }
     var onlineAiEnabled by remember { mutableStateOf(false) }
@@ -107,6 +114,24 @@ fun AiraScreen() {
     var teluguVoices by remember { mutableStateOf<List<Voice>>(emptyList()) }
     var voiceIndex by remember { mutableIntStateOf(0) }
     var activeAudioTrack by remember { mutableStateOf<AudioTrack?>(null) }
+    var audioDoneJob by remember { mutableStateOf<Job?>(null) }
+
+    val speechRecognizer = remember { SpeechRecognizer.createSpeechRecognizer(context) }
+    var startListeningRef by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun stopAllAudio() {
+        audioDoneJob?.cancel()
+        audioDoneJob = null
+        isSpeaking = false
+        if (ttsReady) {
+            try { tts.stop() } catch (_: Exception) { }
+        }
+        try {
+            activeAudioTrack?.stop()
+            activeAudioTrack?.release()
+        } catch (_: Exception) { }
+        activeAudioTrack = null
+    }
 
     val tts = remember {
         var engine: TextToSpeech? = null
@@ -120,19 +145,33 @@ fun AiraScreen() {
                 if (voices.isNotEmpty()) {
                     engine?.voice = voices.first()
                 }
+                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        mainHandler.post { isSpeaking = true }
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        mainHandler.post {
+                            isSpeaking = false
+                            if (handsFreeActive && pendingAction == null && !isListening) {
+                                mainHandler.postDelayed({
+                                    if (handsFreeActive && !isListening && !isSpeaking) {
+                                        startListeningRef?.invoke()
+                                    }
+                                }, 450L)
+                            }
+                        }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        mainHandler.post { isSpeaking = false }
+                    }
+                })
                 ttsReady = true
             }
         }
         engine
-    }
-
-    fun stopAllAudio() {
-        if (ttsReady) tts.stop()
-        try {
-            activeAudioTrack?.stop()
-            activeAudioTrack?.release()
-        } catch (_: Exception) { }
-        activeAudioTrack = null
     }
 
     fun speak(
@@ -172,6 +211,16 @@ fun AiraScreen() {
                     track.write(pcmBytes, 0, pcmBytes.size)
                     track.play()
                     activeAudioTrack = track
+                    isSpeaking = true
+
+                    val durationMs = (pcmBytes.size.toLong() * 1000L) / 48000L
+                    audioDoneJob = scope.launch {
+                        delay(durationMs + 450L)
+                        isSpeaking = false
+                        if (handsFreeActive && pendingAction == null && !isListening) {
+                            startListeningRef?.invoke()
+                        }
+                    }
                     return
                 }
             } catch (_: Exception) { }
@@ -222,8 +271,12 @@ fun AiraScreen() {
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) statusText = "మైక్ అనుమతి వచ్చింది. ఇప్పుడు Speak నొక్కండి."
-        else speak("మైక్ అనుమతి లేకపోతే నేను వినలేను.")
+        if (granted) {
+            handsFreeActive = true
+            startListeningRef?.invoke()
+        } else {
+            speak("మైక్ అనుమతి లేకపోతే నేను వినలేను.")
+        }
     }
 
     val contactsPermissionLauncher = rememberLauncherForActivityResult(
@@ -242,6 +295,14 @@ fun AiraScreen() {
     ) { }
 
     fun handleCommand(rawText: String) {
+        val lowerStop = rawText.trim().lowercase()
+        if (lowerStop == "ఆగు" || lowerStop == "aagu" || lowerStop == "ఆపు" || lowerStop == "stop") {
+            handsFreeActive = false
+            stopAllAudio()
+            statusText = "సరే, ఆపాను."
+            return
+        }
+
         chatMessages.add(ChatTurn(isUser = true, text = rawText))
         if (chatMessages.size > 12) chatMessages.removeAt(0)
         pendingAction = null
@@ -254,6 +315,7 @@ fun AiraScreen() {
 
         when (val cmd = CommandHelper.parse(rawText)) {
             is VoiceCommand.CrisisSupport -> {
+                handsFreeActive = false
                 showCrisisCard = true
                 AiraSafety.logActivity("సహాయ కార్డ్ (Tele MANAS 14416) చూపించాను")
                 speak(
@@ -264,6 +326,7 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.EmergencySos -> {
+                handsFreeActive = false
                 val sosList = AiraSafety.getSosNumbers(context)
                 if (sosList.isEmpty()) {
                     pendingAction = PendingAction.CallEmergency112
@@ -276,6 +339,7 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.Emergency112 -> {
+                handsFreeActive = false
                 pendingAction = PendingAction.CallEmergency112
                 pendingPrompt = "అత్యవసర సహాయం కోసం 112 కి కాల్ చేయాలా?"
                 speak(pendingPrompt)
@@ -295,6 +359,7 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.Alarm -> {
+                handsFreeActive = false
                 pendingAction = PendingAction.SetAlarm(cmd.hour, cmd.minute)
                 pendingPrompt = "${cmd.hour}:${cmd.minute.toString().padStart(2, '0')} కి అలారం పెట్టాలా?"
                 speak(pendingPrompt)
@@ -310,6 +375,7 @@ fun AiraScreen() {
                     "enabled_notification_listeners"
                 ).orEmpty()
                 if (!enabledListeners.contains(context.packageName)) {
+                    handsFreeActive = false
                     speak("మెసేజ్‌లు చదవడానికి నోటిఫికేషన్ అనుమతి ఆన్ చేయండి.")
                     context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                 } else {
@@ -324,6 +390,7 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.Call -> {
+                handsFreeActive = false
                 if (AiraSafety.isPhoneLocked(context)) {
                     speak("ఫోన్ లాక్‌లో ఉంది. అన్‌లాక్ చేశాక కాల్ చేస్తాను.")
                     return
@@ -358,6 +425,7 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.WhatsApp -> {
+                handsFreeActive = false
                 if (AiraSafety.isPhoneLocked(context)) {
                     speak("ఫోన్ లాక్‌లో ఉంది. అన్‌లాక్ చేశాక మెసేజ్ పంపుతాను.")
                     return
@@ -387,6 +455,7 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.PlaySong -> {
+                handsFreeActive = false
                 if (safeModeEnabled) {
                     speak("సేఫ్ మోడ్ ఆన్ లో ఉంది కాబట్టి పాటలు ఆన్ చేయలేను.")
                 } else {
@@ -405,6 +474,7 @@ fun AiraScreen() {
             }
 
             is VoiceCommand.OpenApp -> {
+                handsFreeActive = false
                 openAppSafely(context, cmd.appQuery, safeModeEnabled) { speak(it) }
             }
 
@@ -459,8 +529,6 @@ fun AiraScreen() {
         }
     }
 
-    val speechRecognizer = remember { SpeechRecognizer.createSpeechRecognizer(context) }
-
     fun startListening() {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
@@ -477,7 +545,7 @@ fun AiraScreen() {
         speechRecognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
                 isListening = true
-                statusText = "వింటున్నాను... మాట్లాడండి"
+                statusText = "వింటున్నాను... (ఆపాలంటే 'ఆగు' అనండి)"
             }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
@@ -485,7 +553,15 @@ fun AiraScreen() {
             override fun onEndOfSpeech() { isListening = false }
             override fun onError(error: Int) {
                 isListening = false
-                speak("సరిగ్గా వినిపించలేదు. మళ్ళీ చెప్పండి.")
+                if (handsFreeActive && !isSpeaking && !isThinkingAi) {
+                    mainHandler.postDelayed({
+                        if (handsFreeActive && !isListening && !isSpeaking) {
+                            startListeningRef?.invoke()
+                        }
+                    }, 500L)
+                } else {
+                    statusText = "సరిగ్గా వినిపించలేదు. మళ్ళీ Mic నొక్కండి."
+                }
             }
             override fun onResults(results: Bundle?) {
                 isListening = false
@@ -493,8 +569,10 @@ fun AiraScreen() {
                 val best = matches?.firstOrNull().orEmpty()
                 if (best.isNotEmpty()) {
                     handleCommand(best)
-                } else {
-                    speak("ఏమీ వినిపించలేదు.")
+                } else if (handsFreeActive) {
+                    mainHandler.postDelayed({
+                        if (handsFreeActive && !isListening) startListeningRef?.invoke()
+                    }, 500L)
                 }
             }
             override fun onPartialResults(partialResults: Bundle?) {}
@@ -503,8 +581,13 @@ fun AiraScreen() {
         speechRecognizer.startListening(intent)
     }
 
+    LaunchedEffect(Unit) {
+        startListeningRef = { startListening() }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
+            handsFreeActive = false
             stopAllAudio()
             speechRecognizer.destroy()
             tts.shutdown()
@@ -582,7 +665,7 @@ fun AiraScreen() {
             }
         }
 
-        // Crisis Care Card (Tele MANAS 14416 / 112 / Family)
+        // Crisis Care Card
         if (showCrisisCard) {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -618,7 +701,7 @@ fun AiraScreen() {
             }
         }
 
-        // Lonely Friendship Card
+        // Lonely Card
         if (showLonelyCard) {
             Card(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                 Column(modifier = Modifier.padding(12.dp)) {
@@ -638,7 +721,7 @@ fun AiraScreen() {
             }
         }
 
-        // Urgent Safety Alert Card (Scam / OTP / Bank Debit)
+        // Safety Alert Card
         val alert = activeAlert
         if (alert != null) {
             Card(
@@ -745,7 +828,7 @@ fun AiraScreen() {
             }
         }
 
-        // ChatGPT/Gemini style Chat Bubbles
+        // Chat Bubbles
         if (chatMessages.isNotEmpty()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -779,7 +862,7 @@ fun AiraScreen() {
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
         Text(
             text = statusText,
@@ -788,29 +871,54 @@ fun AiraScreen() {
             modifier = Modifier.padding(horizontal = 8.dp)
         )
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Big Hands-Free Mic Button + Interrupt / Stop
+        Button(
+            onClick = {
+                if (isSpeaking) {
+                    // Step 2: Interrupt Aira mid-speech and listen immediately
+                    handsFreeActive = true
+                    startListening()
+                } else if (handsFreeActive || isListening) {
+                    // Step 1: Tap again to stop hands-free loop
+                    handsFreeActive = false
+                    try { speechRecognizer.stopListening() } catch (_: Exception) { }
+                    isListening = false
+                    stopAllAudio()
+                    statusText = "ఆపాను. మళ్ళీ మాట్లాడాలంటే Mic నొక్కండి."
+                } else {
+                    // Step 1: One tap starts continuous loop
+                    handsFreeActive = true
+                    startListening()
+                }
+            },
+            enabled = !isThinkingAi,
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (handsFreeActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+            ),
+            modifier = Modifier.size(125.dp)
         ) {
-            Button(
-                onClick = { startListening() },
-                enabled = !isListening && !isThinkingAi,
-                shape = CircleShape,
-                modifier = Modifier.size(105.dp)
-            ) {
-                Text(
-                    text = if (isListening) "Listening..." else "🎤\nSpeak",
-                    textAlign = TextAlign.Center
-                )
-            }
-
-            OutlinedButton(onClick = {
-                stopAllAudio()
-                statusText = "ఆపాను."
-            }) { Text("⏹️ ఆపు") }
+            Text(
+                text = when {
+                    isSpeaking -> "🗣️\nInterrupt"
+                    isListening -> "🔴\nListening\n(Tap Stop)"
+                    handsFreeActive -> "🔴\nActive\n(Tap Stop)"
+                    else -> "🎤\nSpeak"
+                },
+                textAlign = TextAlign.Center,
+                fontSize = 14.sp
+            )
         }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "🎧 Earphones వాడితే echo లేకుండా ఇంకా బాగా మాట్లాడవచ్చు",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
     }
 
     if (showMicConsent) {
