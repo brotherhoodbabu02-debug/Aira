@@ -102,6 +102,7 @@ sealed class PendingAction {
     object CallEmergency112 : PendingAction()
     object CallCyberCrime1930 : PendingAction()
     object TriggerFamilySos : PendingAction()
+    object DisableKidsMode : PendingAction()
 }
 
 private val AiraLightColors = lightColorScheme(
@@ -158,6 +159,12 @@ fun AiraScreen() {
     var selectedVoiceName by remember {
         mutableStateOf(prefs.getString("selected_gemini_voice", "Despina") ?: "Despina")
     }
+    var safeModeEnabled by remember {
+        mutableStateOf(prefs.getBoolean("kids_safe_mode", false))
+    }
+    var onlineAiConsentGiven by remember {
+        mutableStateOf(prefs.getBoolean("online_ai_consent", false))
+    }
 
     var statusText by remember { mutableStateOf("మాట్లాడటానికి గోళం నొక్కండి") }
     var isListening by remember { mutableStateOf(false) }
@@ -174,8 +181,6 @@ fun AiraScreen() {
     var sttDoneTimeMs by remember { mutableLongStateOf(0L) }
     var firstAudioLogged by remember { mutableStateOf(false) }
 
-    var safeModeEnabled by remember { mutableStateOf(true) }
-    var onlineAiEnabled by remember { mutableStateOf(false) }
     var realVoiceEnabled by remember { mutableStateOf(true) }
     var subtitlesEnabled by remember { mutableStateOf(true) }
 
@@ -190,6 +195,7 @@ fun AiraScreen() {
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showQuickActionsDialog by remember { mutableStateOf(false) }
     var showOnlineAiConsent by remember { mutableStateOf(false) }
+    var pendingAiQuestion by remember { mutableStateOf("") }
     var showMicConsent by remember { mutableStateOf(false) }
     var showFeedbackDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
@@ -430,7 +436,14 @@ fun AiraScreen() {
             countdownSeconds = 0
             pendingAction = null
             if (act != null) {
-                executePendingAction(context, act) { msg, add -> speak(msg, add) }
+                if (act is PendingAction.DisableKidsMode) {
+                    safeModeEnabled = false
+                    prefs.edit().putBoolean("kids_safe_mode", false).apply()
+                    AiraSafety.logActivity("కిడ్స్ సేఫ్ మోడ్ ఆఫ్ చేశాను")
+                    speak("కిడ్స్ సేఫ్ మోడ్ ఆఫ్ చేశాను.", addToChat = true)
+                } else {
+                    executePendingAction(context, act) { msg, add -> speak(msg, add) }
+                }
                 if (commandQueue.isNotEmpty()) {
                     delay(1200L)
                     processNextQueueRef?.invoke()
@@ -482,8 +495,127 @@ fun AiraScreen() {
         statusText = "సంభాషణ ఆపబడింది. మళ్ళీ ప్రారంభించడానికి గోళం నొక్కండి."
     }
 
+    fun runAiQuery(safeUserQuestion: String, detectedMood: UserMood) {
+        isThinkingAi = true
+        firstAudioLogged = false
+        statusText = "ఆలోచిస్తున్నాను..."
+        playFillerSound()
+
+        var firstSentenceSpoken = false
+        var slowNotified = false
+        val slowFallbackJob = scope.launch {
+            delay(3000L)
+            if (isThinkingAi && !firstSentenceSpoken && ttsReady) {
+                slowNotified = true
+                applyMoodTts(detectedMood)
+                tts.speak("నెట్‌వర్క్ కొంచెం స్లోగా ఉంది, ఒక్క క్షణం...", TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
+            }
+        }
+
+        scope.launch {
+            AiChatHelper.askGeminiStream(
+                question = safeUserQuestion,
+                mood = detectedMood.name,
+                voiceName = selectedVoiceName,
+                onFirstToken = { firstTokMs ->
+                    slowFallbackJob.cancel()
+                    val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
+                    Log.d("AiraLatency", "STT: ${sttMs}ms - AI 1st Token:${firstTokMs}ms")
+                },
+                onSentence = { sentence ->
+                    isThinkingAi = false
+                    if (ttsReady) {
+                        applyMoodTts(detectedMood)
+                        if (!firstSentenceSpoken) {
+                            firstSentenceSpoken = true
+                            isSpeaking = true
+                            statusText = sentence
+                            tts.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, "aira_stream_first")
+                        } else {
+                            tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "aira_stream_chunk")
+                        }
+                    }
+                },
+                onComplete = { fullReply, firstTokMs ->
+                    slowFallbackJob.cancel()
+                    isThinkingAi = false
+                    aiChatCount++
+
+                    val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
+                    val totalToFirstAudio = if (speechEndTimeMs > 0L) System.currentTimeMillis() - speechEndTimeMs else firstTokMs
+                    AiraSafety.logActivity("⚡ STT:${sttMs}ms - Token:${firstTokMs}ms - Reply:${totalToFirstAudio}ms")
+
+                    val trimmedReply = fullReply.trimStart()
+                    if (trimmedReply.startsWith("{") || trimmedReply.startsWith("```")) {
+                        when (val parsed = VoiceRouter.parseAndValidateAiResponse(
+                            rawAiText = fullReply,
+                            fromDirectUserVoice = true,
+                            context = localConvContext
+                        )) {
+                            is AiParsedResult.ActionCommands -> {
+                                commandQueue.clear()
+                                commandQueue.addAll(parsed.commands)
+                                processNextQueueRef?.invoke()
+                            }
+                            is AiParsedResult.ChatReply -> {
+                                localConvContext.addTurn(safeUserQuestion, parsed.replyText)
+                                speak(parsed.replyText, addToChat = true, mood = detectedMood)
+                            }
+                        }
+                    } else {
+                        localConvContext.addTurn(safeUserQuestion, fullReply)
+                        val extraBreak = if (aiChatCount % 8 == 0) {
+                            " మనం చాలాసేపు మాట్లాడుకున్నాం, కాసేపు విశ్రాంతి తీసుకోండి."
+                        } else ""
+                        val finalDisplay = fullReply + extraBreak
+                        statusText = finalDisplay
+                        chatMessages.add(ChatTurn(isUser = false, text = finalDisplay))
+                        if (chatMessages.size > 12) chatMessages.removeAt(0)
+
+                        if (ttsReady) {
+                            if (!firstSentenceSpoken) {
+                                applyMoodTts(detectedMood)
+                                isSpeaking = true
+                                tts.speak(finalDisplay, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
+                            } else if (extraBreak.isNotEmpty()) {
+                                tts.speak(extraBreak, TextToSpeech.QUEUE_ADD, null, "aira_utt")
+                            } else {
+                                tts.speak("", TextToSpeech.QUEUE_ADD, null, "aira_utt")
+                            }
+                        }
+                    }
+                },
+                onError = { errMsg ->
+                    slowFallbackJob.cancel()
+                    isThinkingAi = false
+                    if (slowNotified) {
+                        speak("నెట్‌వర్క్ చాలా స్లోగా ఉంది. దయచేసి కొంచెం సేపు ఆగి అడగండి.", addToChat = true, mood = detectedMood)
+                    } else {
+                        speak(errMsg, addToChat = true, mood = detectedMood)
+                    }
+                }
+            )
+        }
+    }
+
     fun prepareParsedCommand(cmd: ParsedCommand) {
         when (cmd.command) {
+            AllowedCommand.KIDS_MODE_ON -> {
+                safeModeEnabled = true
+                prefs.edit().putBoolean("kids_safe_mode", true).apply()
+                AiraSafety.logActivity("కిడ్స్ సేఫ్ మోడ్ ఆన్ చేశాను")
+                speak("కిడ్స్ సేఫ్ మోడ్ ఆన్ చేశాను. ఇప్పుడు పిల్లల కోసం సురక్షితంగా ఉంటుంది.", addToChat = true)
+                if (commandQueue.isNotEmpty()) {
+                    mainHandler.postDelayed({ processNextQueueRef?.invoke() }, 1200L)
+                }
+            }
+
+            AllowedCommand.KIDS_MODE_OFF -> {
+                pendingAction = PendingAction.DisableKidsMode
+                pendingPrompt = "కిడ్స్ సేఫ్ మోడ్ ఆఫ్ చేయాలా? సరే అని చెప్పండి."
+                speak(pendingPrompt, addToChat = true)
+            }
+
             AllowedCommand.TORCH_ON -> {
                 toggleTorch(context, true) { speak(it, addToChat = true) }
                 AiraSafety.logActivity("టార్చ్ ఆన్ చేశాను")
@@ -641,7 +773,6 @@ fun AiraScreen() {
             return
         }
 
-        // Voice confirmation / cancellation for pending action or 3-second countdown
         val isConfirmVoice = listOf("సరే", "అవును", "చేయి", "చెయ్యి", "yes", "ok", "okay", "sare", "avunu")
             .any { lower == it || lower.contains(it) }
         val isCancelVoice = listOf("వద్దు", "రద్దు", "కాదు", "cancel", "no", "vaddu", "raddu")
@@ -684,7 +815,6 @@ fun AiraScreen() {
         val detectedMood = AiraSafety.detectMood(rawText)
         currentMood = detectedMood
 
-        // Highest priority local safety guards
         when (val localGuard = CommandHelper.parse(rawText)) {
             is VoiceCommand.CrisisSupport -> {
                 handsFreeActive = false
@@ -707,7 +837,7 @@ fun AiraScreen() {
             }
             is VoiceCommand.PlaySong -> {
                 if (safeModeEnabled) {
-                    speak("సేఫ్ మోడ్ ఆన్ లో ఉంది కాబట్టి పాటలు ఆన్ చేయలేను.", addToChat = true)
+                    speak("కిడ్స్ సేఫ్ మోడ్ ఆన్ లో ఉంది కాబట్టి పాటలు ఆన్ చేయలేను.", addToChat = true)
                 } else {
                     val intent = Intent(Intent.ACTION_SEARCH).apply {
                         setPackage("com.google.android.youtube")
@@ -730,7 +860,6 @@ fun AiraScreen() {
             else -> Unit
         }
 
-        // Stage 13: Unified Router (Local Offline First -> AI Fallback)
         val online = isNetworkAvailable(context)
         when (val route = VoiceRouter.routeUserSpeech(rawText, isOnline = online, context = localConvContext)) {
             is RouteResult.LocalCommands -> {
@@ -747,125 +876,13 @@ fun AiraScreen() {
                 if (detectedMood == UserMood.LONELY) {
                     showLonelyCard = true
                 }
-                if (!onlineAiEnabled) {
-                    if (detectedMood == UserMood.LONELY) {
-                        speak(
-                            "మీరు ఒంటరిగా ఫీల్ అవుతున్నారని తెలుస్తోంది. మీ కుటుంబ సభ్యులు లేదా స్నేహితులకు కాల్ చేద్దామా?",
-                            addToChat = true,
-                            mood = UserMood.LONELY
-                        )
-                    } else {
-                        speak(
-                            "ఇది ఫోన్ కమాండ్ కాదు. సాధారణ ప్రశ్నలు అడగాలంటే పై Settings లో Online AI ఆన్ చేయండి.",
-                            addToChat = true
-                        )
-                    }
+                if (!onlineAiConsentGiven) {
+                    pendingAiQuestion = route.userSentence
+                    showOnlineAiConsent = true
+                    speak("సాధారణ ప్రశ్నలకు సమాధానం చెప్పడానికి ఒక్కసారి అనుమతి ఇవ్వండి అండీ.")
                     return
                 }
-
-                isThinkingAi = true
-                firstAudioLogged = false
-                statusText = "ఆలోచిస్తున్నాను..."
-                playFillerSound()
-
-                var firstSentenceSpoken = false
-                var slowNotified = false
-                val slowFallbackJob = scope.launch {
-                    delay(3000L)
-                    if (isThinkingAi && !firstSentenceSpoken && ttsReady) {
-                        slowNotified = true
-                        applyMoodTts(detectedMood)
-                        tts.speak("నెట్‌వర్క్ కొంచెం స్లోగా ఉంది, ఒక్క క్షణం...", TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
-                    }
-                }
-
-                // Privacy Rule 4: Send ONLY the user's spoken sentence (never contacts/messages/screen)
-                val safeUserQuestion = route.userSentence
-                scope.launch {
-                    AiChatHelper.askGeminiStream(
-                        question = safeUserQuestion,
-                        mood = detectedMood.name,
-                        voiceName = selectedVoiceName,
-                        onFirstToken = { firstTokMs ->
-                            slowFallbackJob.cancel()
-                            val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
-                            Log.d("AiraLatency", "STT: ${sttMs}ms - AI 1st Token:${firstTokMs}ms")
-                        },
-                        onSentence = { sentence ->
-                            isThinkingAi = false
-                            if (ttsReady) {
-                                applyMoodTts(detectedMood)
-                                if (!firstSentenceSpoken) {
-                                    firstSentenceSpoken = true
-                                    isSpeaking = true
-                                    statusText = sentence
-                                    tts.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, "aira_stream_first")
-                                } else {
-                                    tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "aira_stream_chunk")
-                                }
-                            }
-                        },
-                        onComplete = { fullReply, firstTokMs ->
-                            slowFallbackJob.cancel()
-                            isThinkingAi = false
-                            aiChatCount++
-
-                            val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
-                            val totalToFirstAudio = if (speechEndTimeMs > 0L) System.currentTimeMillis() - speechEndTimeMs else firstTokMs
-                            AiraSafety.logActivity("⚡ STT:${sttMs}ms - Token:${firstTokMs}ms - Reply:${totalToFirstAudio}ms")
-
-                            val trimmedReply = fullReply.trimStart()
-                            if (trimmedReply.startsWith("{") || trimmedReply.startsWith("```")) {
-                                // Validate AI structured JSON against fixed AllowedCommand list
-                                when (val parsed = VoiceRouter.parseAndValidateAiResponse(
-                                    rawAiText = fullReply,
-                                    fromDirectUserVoice = true,
-                                    context = localConvContext
-                                )) {
-                                    is AiParsedResult.ActionCommands -> {
-                                        commandQueue.clear()
-                                        commandQueue.addAll(parsed.commands)
-                                        processNextQueuedCommand()
-                                    }
-                                    is AiParsedResult.ChatReply -> {
-                                        localConvContext.addTurn(safeUserQuestion, parsed.replyText)
-                                        speak(parsed.replyText, addToChat = true, mood = detectedMood)
-                                    }
-                                }
-                            } else {
-                                localConvContext.addTurn(safeUserQuestion, fullReply)
-                                val extraBreak = if (aiChatCount % 8 == 0) {
-                                    " మనం చాలాసేపు మాట్లాడుకున్నాం, కాసేపు విశ్రాంతి తీసుకోండి."
-                                } else ""
-                                val finalDisplay = fullReply + extraBreak
-                                statusText = finalDisplay
-                                chatMessages.add(ChatTurn(isUser = false, text = finalDisplay))
-                                if (chatMessages.size > 12) chatMessages.removeAt(0)
-
-                                if (ttsReady) {
-                                    if (!firstSentenceSpoken) {
-                                        applyMoodTts(detectedMood)
-                                        isSpeaking = true
-                                        tts.speak(finalDisplay, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
-                                    } else if (extraBreak.isNotEmpty()) {
-                                        tts.speak(extraBreak, TextToSpeech.QUEUE_ADD, null, "aira_utt")
-                                    } else {
-                                        tts.speak("", TextToSpeech.QUEUE_ADD, null, "aira_utt")
-                                    }
-                                }
-                            }
-                        },
-                        onError = { errMsg ->
-                            slowFallbackJob.cancel()
-                            isThinkingAi = false
-                            if (slowNotified) {
-                                speak("నెట్‌వర్క్ చాలా స్లోగా ఉంది. దయచేసి కొంచెం సేపు ఆగి అడగండి.", addToChat = true, mood = detectedMood)
-                            } else {
-                                speak(errMsg, addToChat = true, mood = detectedMood)
-                            }
-                        }
-                    )
-                }
+                runAiQuery(route.userSentence, detectedMood)
             }
         }
     }
@@ -1035,6 +1052,7 @@ fun AiraScreen() {
                                 when {
                                     isMuted -> Color(0xFFF59E0B)
                                     handsFreeActive -> Color(0xFF16A34A)
+                                    safeModeEnabled -> Color(0xFF3B82F6)
                                     else -> Color(0xFFA8A29E)
                                 }
                             )
@@ -1045,6 +1063,7 @@ fun AiraScreen() {
                             isMuted -> "Muted"
                             isListening -> "Mic ON"
                             handsFreeActive -> "Hands-Free"
+                            safeModeEnabled -> "Kids Mode ON"
                             else -> selectedVoiceName
                         },
                         fontSize = 12.sp,
@@ -1635,32 +1654,6 @@ fun AiraScreen() {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("👶 కిడ్స్ సేఫ్ మోడ్")
-                        Switch(checked = safeModeEnabled, onCheckedChange = { safeModeEnabled = it })
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("🤖 Online AI")
-                        Switch(
-                            checked = onlineAiEnabled,
-                            onCheckedChange = { wantOn ->
-                                if (wantOn) {
-                                    showSettingsDialog = false
-                                    showOnlineAiConsent = true
-                                } else {
-                                    onlineAiEnabled = false
-                                }
-                            }
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
                         Text("🎙️ Real Voice (Gemini)")
                         Switch(checked = realVoiceEnabled, onCheckedChange = { realVoiceEnabled = it })
                     }
@@ -1679,6 +1672,11 @@ fun AiraScreen() {
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("🎵 వాయిస్ ఎంచుకోండి ($selectedVoiceName)") }
+                    Text(
+                        text = "💡 \"కిడ్స్ మోడ్ ఆన్ చేయి\" అని వాయిస్‌తో చెప్పవచ్చు.",
+                        fontSize = 12.sp,
+                        color = Color(0xFF78716C)
+                    )
                 }
             },
             confirmButton = {
@@ -1697,7 +1695,7 @@ fun AiraScreen() {
                         "హైదరాబాద్ వాతావరణం ఎలా ఉంది?",
                         "టార్చ్ ఆన్ చేయి",
                         "కొత్త మెసేజ్‌లు చదువు",
-                        "ఈ రోజు ముఖ్య వార్తలు ఏంటి?"
+                        if (safeModeEnabled) "కిడ్స్ మోడ్ ఆఫ్ చేయి" else "కిడ్స్ మోడ్ ఆన్ చేయి"
                     ).forEach { q ->
                         OutlinedButton(
                             onClick = {
@@ -1735,22 +1733,32 @@ fun AiraScreen() {
     if (showOnlineAiConsent) {
         AlertDialog(
             onDismissRequest = { showOnlineAiConsent = false },
-            title = { Text("Online AI అనుమతి") },
+            title = { Text("AI సమాధానాల అనుమతి") },
             text = {
                 Text(
-                    "Online AI ఆన్ చేస్తే, కేవలం మీ సాధారణ ప్రశ్నలు మాత్రమే Google Gemini కి వెళ్తాయి. " +
+                    "ఇంటర్నెట్ ఉన్నప్పుడు మీ సాధారణ ప్రశ్నలకు సమాధానం ఇవ్వడానికి కేవలం మీరు అడిగిన ప్రశ్న మాత్రమే Google Gemini కి వెళ్తుంది. " +
                     "మీ కాంటాక్ట్స్, OTPలు, బ్యాంకు వివరాలు, మెసేజ్‌లు ఎప్పుడూ బయటకు వెళ్ళవు."
                 )
             },
             confirmButton = {
                 Button(onClick = {
                     showOnlineAiConsent = false
-                    onlineAiEnabled = true
-                    speak("ఆన్‌లైన్ ఏఐ ఆన్ అయింది. ఇప్పుడు ఏదైనా ప్రశ్న అడగండి.")
-                }) { Text("ఆన్ చేయి") }
+                    onlineAiConsentGiven = true
+                    prefs.edit().putBoolean("online_ai_consent", true).apply()
+                    val q = pendingAiQuestion
+                    pendingAiQuestion = ""
+                    if (q.isNotEmpty()) {
+                        runAiQuery(q, currentMood)
+                    } else {
+                        speak("సరే అండీ, ఇప్పుడు ఏదైనా అడగండి.")
+                    }
+                }) { Text("సరే") }
             },
             dismissButton = {
-                TextButton(onClick = { showOnlineAiConsent = false }) { Text("వద్దు") }
+                TextButton(onClick = {
+                    showOnlineAiConsent = false
+                    pendingAiQuestion = ""
+                }) { Text("వద్దు") }
             }
         )
     }
@@ -2143,6 +2151,7 @@ private fun executePendingAction(
             context.startActivity(Intent(Intent.ACTION_DIAL, uri))
             speak("ఫ్యామిలీకి SOS మెసేజ్ పంపి 112 డయల్ చేస్తున్నాను.", false)
         }
+        is PendingAction.DisableKidsMode -> Unit
     }
 }
 
@@ -2189,7 +2198,7 @@ private fun openAppSafely(
     val q = CommandHelper.teluguToEnglish(query).lowercase()
     val blockedInSafeMode = listOf("phonepe", "gpay", "paytm", "bhim", "tez", "play store", "vending")
     if (safeMode && blockedInSafeMode.any { q.contains(it) }) {
-        speak("సేఫ్ మోడ్ లో పేమెంట్ యాప్స్ లేదా ప్లే స్టోర్ ఓపెన్ చేయలేను.")
+        speak("కిడ్స్ సేఫ్ మోడ్ లో పేమెంట్ యాప్స్ లేదా ప్లే స్టోర్ ఓపెన్ చేయలేను.")
         return
     }
     val pm = context.packageManager
