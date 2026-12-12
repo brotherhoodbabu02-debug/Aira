@@ -4,11 +4,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
-/**
- * Stage 13: Fixed whitelist of phone commands Aira is allowed to run.
- * AI can ONLY suggest a command from this enum via structured JSON.
- * AI can never execute anything directly.
- */
 enum class AllowedCommand(
     val commandId: String,
     val requiresConfirmation: Boolean,
@@ -23,6 +18,8 @@ enum class AllowedCommand(
     SEND_SMS("send_sms", requiresConfirmation = true, requiresContact = true, teluguLabel = "ఎస్ఎంఎస్ మెసేజ్"),
     READ_NOTIFICATIONS("read_notifications", requiresConfirmation = false, requiresContact = false, teluguLabel = "మెసేజ్లు చదవడం"),
     OPEN_SOS("open_sos", requiresConfirmation = true, requiresContact = false, teluguLabel = "ఎమర్జెన్సీ SOS"),
+    KIDS_MODE_ON("kids_mode_on", requiresConfirmation = false, requiresContact = false, teluguLabel = "కిడ్స్ మోడ్ ఆన్"),
+    KIDS_MODE_OFF("kids_mode_off", requiresConfirmation = true, requiresContact = false, teluguLabel = "కిడ్స్ మోడ్ ఆఫ్"),
     NONE("none", requiresConfirmation = false, requiresContact = false, teluguLabel = "");
 
     companion object {
@@ -58,10 +55,6 @@ sealed class AiParsedResult {
     data class ChatReply(val replyText: String) : AiParsedResult()
 }
 
-/**
- * Short on-device conversation context (never sent with contacts/messages to AI).
- * Helps resolve follow-ups like "అతనికి మెసేజ్ పంపు" / "ataniki message pampu" locally.
- */
 class LocalConversationContext {
     var lastContactName: String = ""
         private set
@@ -69,8 +62,8 @@ class LocalConversationContext {
         private set
     private var lastUpdatedMs: Long = 0L
 
-    private val recentTurns = mutableListOf<Pair<String, String>>() // (user, ai)
-    private val contextExpiryMs = 5 * 60 * 1000L // 5 minutes
+    private val recentTurns = mutableListOf<Pair<String, String>>()
+    private val contextExpiryMs = 5 * 60 * 1000L
 
     fun updateContact(name: String) {
         val clean = name.trim()
@@ -104,12 +97,6 @@ class LocalConversationContext {
         }
     }
 
-    fun getSafeRecentUserTurnsOnly(): List<String> {
-        val now = System.currentTimeMillis()
-        if (now - lastUpdatedMs > contextExpiryMs) return emptyList()
-        return recentTurns.map { it.first }
-    }
-
     fun clear() {
         lastContactName = ""
         lastTopicSummary = ""
@@ -132,12 +119,6 @@ object VoiceRouter {
         return pronounKeywords.any { lower == it || lower.contains(it) }
     }
 
-    /**
-     * Step 1: Route user's spoken sentence.
-     * - First tries local offline keyword matching (handles up to 2 requests in one sentence).
-     * - If offline and not a command -> polite offline reply.
-     * - If online and not a local command -> send ONLY the user's spoken sentence to AI.
-     */
     fun routeUserSpeech(
         rawSpeech: String,
         isOnline: Boolean,
@@ -156,7 +137,6 @@ object VoiceRouter {
             if (localCmd != null) {
                 matchedCommands.add(localCmd)
             } else {
-                // If any part is not a clear local command, let AI handle the full sentence safely
                 matchedCommands.clear()
                 break
             }
@@ -172,14 +152,9 @@ object VoiceRouter {
             )
         }
 
-        // Privacy rule: send ONLY the spoken sentence (never contacts, messages, or screen content)
         return RouteResult.NeedsAi(clean)
     }
 
-    /**
-     * Splits sentences containing two requests (e.g., "టార్చ్ ఆన్ చేసి, అమ్మకు కాల్ చెయ్")
-     * into max 2 sub-requests so each can be executed & confirmed one by one.
-     */
     fun splitIntoSubRequests(sentence: String): List<String> {
         val separators = listOf(
             " మరియు ", " తర్వాత ", " అలాగే ", " చేసి ",
@@ -200,23 +175,32 @@ object VoiceRouter {
         return parts.take(2)
     }
 
-    /**
-     * Fast local offline keyword matcher for phone commands.
-     */
     private fun matchLocalCommand(
         text: String,
         context: LocalConversationContext
     ): ParsedCommand? {
         val lower = text.lowercase(Locale.ROOT)
 
+        // 0. Kids / Child Safe Mode by Voice
+        val hasKidsWord = lower.contains("kids mode") || lower.contains("child mode") ||
+            lower.contains("safe mode") || lower.contains("కిడ్స్ మోడ్") ||
+            lower.contains("చైల్డ్ మోడ్") || lower.contains("సేఫ్ మోడ్") ||
+            lower.contains("పిల్లల మోడ్")
+        if (hasKidsWord) {
+            return if (lower.contains("off") || lower.contains("ఆఫ్") ||
+                lower.contains("బంద్") || lower.contains("ఆపు") || lower.contains("తీసేయి")
+            ) {
+                ParsedCommand(AllowedCommand.KIDS_MODE_OFF, source = CommandSource.LOCAL_OFFLINE)
+            } else {
+                ParsedCommand(AllowedCommand.KIDS_MODE_ON, source = CommandSource.LOCAL_OFFLINE)
+            }
+        }
+
         // 1. SOS Emergency
         if (lower.contains("sos") || lower.contains("emergency") ||
             lower.contains("ఎమర్జెన్సీ") || lower.contains("కాపాడు") || lower.contains("112")
         ) {
-            return ParsedCommand(
-                command = AllowedCommand.OPEN_SOS,
-                source = CommandSource.LOCAL_OFFLINE
-            )
+            return ParsedCommand(AllowedCommand.OPEN_SOS, source = CommandSource.LOCAL_OFFLINE)
         }
 
         // 2. Torch ON / OFF
@@ -314,13 +298,6 @@ object VoiceRouter {
         return null
     }
 
-    /**
-     * Validates AI's structured JSON response against the fixed AllowedCommand list.
-     * SECURITY:
-     * - Commands are ONLY accepted if `fromDirectUserVoice == true` (never from web content).
-     * - Unrecognized commands are rejected safely.
-     * - Contact pronouns are resolved locally on the phone.
-     */
     fun parseAndValidateAiResponse(
         rawAiText: String,
         fromDirectUserVoice: Boolean,
@@ -328,7 +305,6 @@ object VoiceRouter {
     ): AiParsedResult {
         val trimmed = rawAiText.trim()
         if (!fromDirectUserVoice) {
-            // Never allow internet-read content to trigger phone commands
             return AiParsedResult.ChatReply(stripJsonFence(trimmed))
         }
 
@@ -420,7 +396,6 @@ object VoiceRouter {
                 .replace(kw, " ", ignoreCase = true)
         }
         result = result.replace(Regex("\\s+"), " ").trim()
-        // Strip common Telugu/Tenglish dative suffixes ("కి", "కు", "ki", "ku")
         val suffixes = listOf("కి", "కు", "ki", "ku")
         for (suf in suffixes) {
             if (result.endsWith(suf) && result.length > suf.length + 1) {
