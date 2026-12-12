@@ -11,6 +11,8 @@ import android.location.LocationManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -83,6 +85,8 @@ data class ContactMatch(val name: String, val phone: String)
 
 data class VoiceOption(val id: String, val label: String, val tag: String)
 
+data class ChatTurn(val isUser: Boolean, val text: String)
+
 enum class OrbState {
     IDLE,
     LISTENING,
@@ -93,6 +97,7 @@ enum class OrbState {
 sealed class PendingAction {
     data class MakeCall(val contact: ContactMatch) : PendingAction()
     data class SendWhatsApp(val contact: ContactMatch, val message: String) : PendingAction()
+    data class SendSms(val contact: ContactMatch, val message: String) : PendingAction()
     data class SetAlarm(val hour: Int, val minute: Int) : PendingAction()
     object CallEmergency112 : PendingAction()
     object CallCyberCrime1930 : PendingAction()
@@ -197,6 +202,9 @@ fun AiraScreen() {
     }
 
     val chatMessages = remember { mutableStateListOf<ChatTurn>() }
+    val localConvContext = remember { LocalConversationContext() }
+    val commandQueue = remember { mutableStateListOf<ParsedCommand>() }
+
     var activeAlert by remember { mutableStateOf<AiraAlert?>(null) }
     var showCrisisCard by remember { mutableStateOf(false) }
     var showLonelyCard by remember { mutableStateOf(false) }
@@ -207,16 +215,16 @@ fun AiraScreen() {
     var countdownSeconds by remember { mutableIntStateOf(0) }
     var isCountingDown by remember { mutableStateOf(false) }
     var disambiguationContacts by remember { mutableStateOf<List<ContactMatch>>(emptyList()) }
-    var disambiguationMessage by remember { mutableStateOf<String?>(null) }
+    var disambiguationCommand by remember { mutableStateOf<ParsedCommand?>(null) }
 
     var ttsReady by remember { mutableStateOf(false) }
     var teluguVoices by remember { mutableStateOf<List<Voice>>(emptyList()) }
-    var voiceIndex by remember { mutableIntStateOf(0) }
     var activeAudioTrack by remember { mutableStateOf<AudioTrack?>(null) }
     var audioDoneJob by remember { mutableStateOf<Job?>(null) }
 
     val speechRecognizer = remember { SpeechRecognizer.createSpeechRecognizer(context) }
     var startListeningRef by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var processNextQueueRef by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val tts = remember {
         var engine: TextToSpeech? = null
@@ -250,9 +258,9 @@ fun AiraScreen() {
                             if (utteranceId == "aira_stream_chunk") return@post
                             isSpeaking = false
                             lastSpeechTimeMs = System.currentTimeMillis()
-                            if (handsFreeActive && !isMuted && pendingAction == null && !isListening && !isThinkingAi) {
+                            if (handsFreeActive && !isMuted && !isCountingDown && !isListening && !isThinkingAi) {
                                 mainHandler.postDelayed({
-                                    if (handsFreeActive && !isMuted && !isListening && !isSpeaking && !isThinkingAi) {
+                                    if (handsFreeActive && !isMuted && !isCountingDown && !isListening && !isSpeaking && !isThinkingAi) {
                                         startListeningRef?.invoke()
                                     }
                                 }, 350L)
@@ -356,7 +364,7 @@ fun AiraScreen() {
                         delay(durationMs + 350L)
                         isSpeaking = false
                         lastSpeechTimeMs = System.currentTimeMillis()
-                        if (handsFreeActive && !isMuted && pendingAction == null && !isListening) {
+                        if (handsFreeActive && !isMuted && !isCountingDown && !isListening) {
                             startListeningRef?.invoke()
                         }
                     }
@@ -423,6 +431,10 @@ fun AiraScreen() {
             pendingAction = null
             if (act != null) {
                 executePendingAction(context, act) { msg, add -> speak(msg, add) }
+                if (commandQueue.isNotEmpty()) {
+                    delay(1200L)
+                    processNextQueueRef?.invoke()
+                }
             }
         }
     }
@@ -460,6 +472,9 @@ fun AiraScreen() {
         handsFreeActive = false
         isMuted = false
         voiceRmsLevel = 0f
+        commandQueue.clear()
+        pendingAction = null
+        isCountingDown = false
         try { speechRecognizer.stopListening() } catch (_: Exception) { }
         try { speechRecognizer.cancel() } catch (_: Exception) { }
         isListening = false
@@ -467,12 +482,195 @@ fun AiraScreen() {
         statusText = "సంభాషణ ఆపబడింది. మళ్ళీ ప్రారంభించడానికి గోళం నొక్కండి."
     }
 
+    fun prepareParsedCommand(cmd: ParsedCommand) {
+        when (cmd.command) {
+            AllowedCommand.TORCH_ON -> {
+                toggleTorch(context, true) { speak(it, addToChat = true) }
+                AiraSafety.logActivity("టార్చ్ ఆన్ చేశాను")
+                if (commandQueue.isNotEmpty()) {
+                    mainHandler.postDelayed({ processNextQueueRef?.invoke() }, 1000L)
+                }
+            }
+
+            AllowedCommand.TORCH_OFF -> {
+                toggleTorch(context, false) { speak(it, addToChat = true) }
+                AiraSafety.logActivity("టార్చ్ ఆఫ్ చేశాను")
+                if (commandQueue.isNotEmpty()) {
+                    mainHandler.postDelayed({ processNextQueueRef?.invoke() }, 1000L)
+                }
+            }
+
+            AllowedCommand.READ_NOTIFICATIONS -> {
+                if (AiraSafety.isPhoneLocked(context)) {
+                    speak("ఫోన్ లాక్‌లో ఉంది. అన్‌లాక్ చేశాక మెసేజ్‌లు చదువుతాను.")
+                    commandQueue.clear()
+                    return
+                }
+                val enabledListeners = Settings.Secure.getString(
+                    context.contentResolver,
+                    "enabled_notification_listeners"
+                ).orEmpty()
+                if (!enabledListeners.contains(context.packageName)) {
+                    commandQueue.clear()
+                    speak("మెసేజ్‌లు చదవడానికి నోటిఫికేషన్ అనుమతి ఆన్ చేయండి.")
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } else {
+                    val msgs = MessageNotificationService.getRecentMessages()
+                    if (msgs.isEmpty()) {
+                        speak("కొత్త మెసేజ్‌లు ఏమీ లేవు.", addToChat = true)
+                    } else {
+                        AiraSafety.logActivity("కొత్త మెసేజ్‌లు చదివాను")
+                        speak(msgs.joinToString(". "), addToChat = true)
+                    }
+                    if (commandQueue.isNotEmpty()) {
+                        mainHandler.postDelayed({ processNextQueueRef?.invoke() }, 1500L)
+                    }
+                }
+            }
+
+            AllowedCommand.SET_ALARM -> {
+                val hr = if (cmd.hour in 0..23) cmd.hour else 7
+                val min = cmd.minute.coerceIn(0, 59)
+                pendingAction = PendingAction.SetAlarm(hr, min)
+                pendingPrompt = "${hr}:${min.toString().padStart(2, '0')} కి అలారం పెట్టాలా? సరే అని చెప్పండి."
+                speak(pendingPrompt, addToChat = true)
+            }
+
+            AllowedCommand.OPEN_SOS -> {
+                val sosList = AiraSafety.getSosNumbers(context)
+                if (sosList.isEmpty()) {
+                    pendingAction = PendingAction.CallEmergency112
+                    pendingPrompt = "ఫ్యామిలీ SOS నంబర్లు సెట్ చేయలేదు. 112 కి కాల్ చేయాలా? సరే అని చెప్పండి."
+                } else {
+                    pendingAction = PendingAction.TriggerFamilySos
+                    pendingPrompt = "మీ ఫ్యామిలీ (${sosList.size} మంది) కి లొకేషన్‌తో SOS SMS పంపి 112 కి కాల్ చేయాలా? సరే అని చెప్పండి."
+                }
+                speak(pendingPrompt, addToChat = true)
+            }
+
+            AllowedCommand.CALL_CONTACT,
+            AllowedCommand.SEND_WHATSAPP,
+            AllowedCommand.SEND_SMS -> {
+                if (AiraSafety.isPhoneLocked(context)) {
+                    speak("ఫోన్ లాక్‌లో ఉంది. అన్‌లాక్ చేశాక చేస్తాను.")
+                    commandQueue.clear()
+                    return
+                }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
+                    commandQueue.clear()
+                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    return
+                }
+                if (cmd.command == AllowedCommand.CALL_CONTACT &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE)
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
+                    callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
+                }
+
+                val target = cmd.contactName.trim()
+                if (target.isEmpty()) {
+                    speak("ఎవరికి చేయాలో పేరు చెప్పండి అండీ.", addToChat = true)
+                    commandQueue.clear()
+                    return
+                }
+
+                val matches = findContacts(context, target)
+                when {
+                    matches.isEmpty() -> {
+                        speak("$target నంబర్ మీ ఫోన్‌లో దొరకలేదు.", addToChat = true)
+                        if (commandQueue.isNotEmpty()) {
+                            mainHandler.postDelayed({ processNextQueueRef?.invoke() }, 1200L)
+                        }
+                    }
+                    matches.size == 1 -> {
+                        val c = matches.first()
+                        localConvContext.updateContact(c.name)
+                        val last4 = c.phone.filter { it.isDigit() }.takeLast(4)
+                        when (cmd.command) {
+                            AllowedCommand.CALL_CONTACT -> {
+                                pendingAction = PendingAction.MakeCall(c)
+                                pendingPrompt = "${c.name} (చివరి 4 అంకెలు $last4) కి కాల్ చేయాలా? సరే అని చెప్పండి."
+                            }
+                            AllowedCommand.SEND_WHATSAPP -> {
+                                val msg = cmd.message.ifEmpty { "హాయ్" }
+                                pendingAction = PendingAction.SendWhatsApp(c, msg)
+                                pendingPrompt = "${c.name} ($last4) కి వాట్సాప్‌లో '$msg' పంపాలా? సరే అని చెప్పండి."
+                            }
+                            AllowedCommand.SEND_SMS -> {
+                                val msg = cmd.message.ifEmpty { "హాయ్" }
+                                pendingAction = PendingAction.SendSms(c, msg)
+                                pendingPrompt = "${c.name} ($last4) కి SMS '$msg' పంపాలా? సరే అని చెప్పండి."
+                            }
+                            else -> Unit
+                        }
+                        speak(pendingPrompt, addToChat = true)
+                    }
+                    else -> {
+                        disambiguationCommand = cmd
+                        disambiguationContacts = matches.take(4)
+                        speak("ఒకటి కంటే ఎక్కువ మంది దొరికారు. క్రింద ఎంచుకోండి.", addToChat = true)
+                    }
+                }
+            }
+
+            AllowedCommand.NONE -> {
+                if (commandQueue.isNotEmpty()) processNextQueueRef?.invoke()
+            }
+        }
+    }
+
+    fun processNextQueuedCommand() {
+        if (commandQueue.isEmpty()) return
+        val next = commandQueue.removeAt(0)
+        prepareParsedCommand(next)
+    }
+
+    LaunchedEffect(Unit) {
+        processNextQueueRef = { processNextQueuedCommand() }
+    }
+
     fun handleCommand(rawText: String) {
         lastSpeechTimeMs = System.currentTimeMillis()
-        val lowerStop = rawText.trim().lowercase()
-        if (lowerStop == "ఆగు" || lowerStop == "aagu" || lowerStop == "ఆపు" || lowerStop == "stop") {
+        val lower = rawText.trim().lowercase(Locale.ROOT)
+
+        if (lower == "ఆగు" || lower == "aagu" || lower == "ఆపు" || lower == "stop") {
             endConversation()
             return
+        }
+
+        // Voice confirmation / cancellation for pending action or 3-second countdown
+        val isConfirmVoice = listOf("సరే", "అవును", "చేయి", "చెయ్యి", "yes", "ok", "okay", "sare", "avunu")
+            .any { lower == it || lower.contains(it) }
+        val isCancelVoice = listOf("వద్దు", "రద్దు", "కాదు", "cancel", "no", "vaddu", "raddu")
+            .any { lower == it || lower.contains(it) }
+
+        if (isCountingDown && isCancelVoice) {
+            isCountingDown = false
+            pendingAction = null
+            countdownSeconds = 0
+            speak("రద్దు చేశాను.", addToChat = true)
+            if (commandQueue.isNotEmpty()) {
+                mainHandler.postDelayed({ processNextQueuedCommand() }, 1000L)
+            }
+            return
+        }
+
+        if (pendingAction != null && !isCountingDown) {
+            if (isConfirmVoice) {
+                isCountingDown = true
+                return
+            }
+            if (isCancelVoice) {
+                pendingAction = null
+                speak("సరే, వద్దు.", addToChat = true)
+                if (commandQueue.isNotEmpty()) {
+                    mainHandler.postDelayed({ processNextQueuedCommand() }, 1000L)
+                }
+                return
+            }
         }
 
         chatMessages.add(ChatTurn(isUser = true, text = rawText))
@@ -486,7 +684,8 @@ fun AiraScreen() {
         val detectedMood = AiraSafety.detectMood(rawText)
         currentMood = detectedMood
 
-        when (val cmd = CommandHelper.parse(rawText)) {
+        // Highest priority local safety guards
+        when (val localGuard = CommandHelper.parse(rawText)) {
             is VoiceCommand.CrisisSupport -> {
                 handsFreeActive = false
                 showCrisisCard = true
@@ -496,162 +695,55 @@ fun AiraScreen() {
                     addToChat = true,
                     mood = UserMood.SAD
                 )
+                return
             }
-
-            is VoiceCommand.EmergencySos -> {
-                handsFreeActive = false
-                val sosList = AiraSafety.getSosNumbers(context)
-                if (sosList.isEmpty()) {
-                    pendingAction = PendingAction.CallEmergency112
-                    pendingPrompt = "ఫ్యామిలీ SOS నంబర్లు సెట్ చేయలేదు. 112 కి కాల్ చేయాలా?"
-                } else {
-                    pendingAction = PendingAction.TriggerFamilySos
-                    pendingPrompt = "మీ ఫ్యామిలీ (${sosList.size} మంది) కి లొకేషన్‌తో SOS SMS పంపి 112 కి కాల్ చేయాలా?"
-                }
-                speak(pendingPrompt)
-            }
-
-            is VoiceCommand.Emergency112 -> {
-                handsFreeActive = false
-                pendingAction = PendingAction.CallEmergency112
-                pendingPrompt = "అత్యవసర సహాయం కోసం 112 కి కాల్ చేయాలా?"
-                speak(pendingPrompt)
-            }
-
             is VoiceCommand.HealthMoneyGuard -> {
                 speak(
                     "ఆరోగ్యం లేదా డబ్బు విషయాల్లో నేను సలహా ఇవ్వలేను. దయచేసి డాక్టర్ లేదా కుటుంబ సభ్యులను అడగండి.",
                     addToChat = true,
                     mood = detectedMood
                 )
+                return
             }
-
-            is VoiceCommand.Torch -> {
-                toggleTorch(context, cmd.turnOn) { speak(it) }
-                AiraSafety.logActivity(if (cmd.turnOn) "టార్చ్ ఆన్ చేశాను" else "టార్చ్ ఆఫ్ చేశాను")
-            }
-
-            is VoiceCommand.Alarm -> {
-                handsFreeActive = false
-                pendingAction = PendingAction.SetAlarm(cmd.hour, cmd.minute)
-                pendingPrompt = "${cmd.hour}:${cmd.minute.toString().padStart(2, '0')} కి అలారం పెట్టాలా?"
-                speak(pendingPrompt)
-            }
-
-            is VoiceCommand.ReadMessages -> {
-                if (AiraSafety.isPhoneLocked(context)) {
-                    speak("ఫోన్ లాక్‌లో ఉంది. అన్‌లాక్ చేశాక మెసేజ్‌లు చదువుతాను.")
-                    return
-                }
-                val enabledListeners = Settings.Secure.getString(
-                    context.contentResolver,
-                    "enabled_notification_listeners"
-                ).orEmpty()
-                if (!enabledListeners.contains(context.packageName)) {
-                    handsFreeActive = false
-                    speak("మెసేజ్‌లు చదవడానికి నోటిఫికేషన్ అనుమతి ఆన్ చేయండి.")
-                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                } else {
-                    val msgs = MessageNotificationService.getRecentMessages()
-                    if (msgs.isEmpty()) {
-                        speak("కొత్త మెసేజ్‌లు ఏమీ లేవు.", addToChat = true)
-                    } else {
-                        AiraSafety.logActivity("కొత్త మెసేజ్‌లు చదివాను")
-                        speak(msgs.joinToString(". "), addToChat = true)
-                    }
-                }
-            }
-
-            is VoiceCommand.Call -> {
-                handsFreeActive = false
-                if (AiraSafety.isPhoneLocked(context)) {
-                    speak("ఫోన్ లాక్‌లో ఉంది. అన్‌లాక్ చేశాక కాల్ చేస్తాను.")
-                    return
-                }
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
-                    != PackageManager.PERMISSION_GRANTED
-                ) {
-                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
-                    return
-                }
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE)
-                    != PackageManager.PERMISSION_GRANTED
-                ) {
-                    callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
-                }
-                val matches = findContacts(context, cmd.targetName)
-                when {
-                    matches.isEmpty() -> speak("${cmd.targetName} నంబర్ దొరకలేదు.")
-                    matches.size == 1 -> {
-                        val c = matches.first()
-                        val last4 = c.phone.filter { it.isDigit() }.takeLast(4)
-                        pendingAction = PendingAction.MakeCall(c)
-                        pendingPrompt = "${c.name} (చివరి 4 అంకెలు $last4) కి కాల్ చేయాలా?"
-                        speak(pendingPrompt)
-                    }
-                    else -> {
-                        disambiguationMessage = null
-                        disambiguationContacts = matches.take(4)
-                        speak("ఒకటి కంటే ఎక్కువ మంది దొరికారు. క్రింద ఎంచుకోండి.")
-                    }
-                }
-            }
-
-            is VoiceCommand.WhatsApp -> {
-                handsFreeActive = false
-                if (AiraSafety.isPhoneLocked(context)) {
-                    speak("ఫోన్ లాక్‌లో ఉంది. అన్‌లాక్ చేశాక మెసేజ్ పంపుతాను.")
-                    return
-                }
-                if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS)
-                    != PackageManager.PERMISSION_GRANTED
-                ) {
-                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
-                    return
-                }
-                val matches = findContacts(context, cmd.targetName)
-                when {
-                    matches.isEmpty() -> speak("${cmd.targetName} నంబర్ దొరకలేదు.")
-                    matches.size == 1 -> {
-                        val c = matches.first()
-                        val last4 = c.phone.filter { it.isDigit() }.takeLast(4)
-                        pendingAction = PendingAction.SendWhatsApp(c, cmd.messageText)
-                        pendingPrompt = "${c.name} (చివరి 4 అంకెలు $last4) కి వాట్సాప్ మెసేజ్ '${cmd.messageText}' పంపాలా?"
-                        speak(pendingPrompt)
-                    }
-                    else -> {
-                        disambiguationMessage = cmd.messageText
-                        disambiguationContacts = matches.take(4)
-                        speak("ఒకటి కంటే ఎక్కువ మంది దొరికారు. క్రింద ఎంచుకోండి.")
-                    }
-                }
-            }
-
             is VoiceCommand.PlaySong -> {
-                handsFreeActive = false
                 if (safeModeEnabled) {
-                    speak("సేఫ్ మోడ్ ఆన్ లో ఉంది కాబట్టి పాటలు ఆన్ చేయలేను.")
+                    speak("సేఫ్ మోడ్ ఆన్ లో ఉంది కాబట్టి పాటలు ఆన్ చేయలేను.", addToChat = true)
                 } else {
                     val intent = Intent(Intent.ACTION_SEARCH).apply {
                         setPackage("com.google.android.youtube")
-                        putExtra("query", cmd.query)
+                        putExtra("query", localGuard.query)
                     }
                     try {
                         context.startActivity(intent)
-                        AiraSafety.logActivity("పాట పెట్టాను: ${cmd.query}")
-                        speak("${cmd.query} పెడుతున్నాను.")
-                    } catch (e: Exception) {
+                        AiraSafety.logActivity("పాట పెట్టాను: ${localGuard.query}")
+                        speak("${localGuard.query} పెడుతున్నాను.", addToChat = true)
+                    } catch (_: Exception) {
                         speak("యూట్యూబ్ యాప్ ఓపెన్ కాలేదు.")
                     }
                 }
+                return
             }
-
             is VoiceCommand.OpenApp -> {
-                handsFreeActive = false
-                openAppSafely(context, cmd.appQuery, safeModeEnabled) { speak(it) }
+                openAppSafely(context, localGuard.appQuery, safeModeEnabled) { speak(it, addToChat = true) }
+                return
+            }
+            else -> Unit
+        }
+
+        // Stage 13: Unified Router (Local Offline First -> AI Fallback)
+        val online = isNetworkAvailable(context)
+        when (val route = VoiceRouter.routeUserSpeech(rawText, isOnline = online, context = localConvContext)) {
+            is RouteResult.LocalCommands -> {
+                commandQueue.clear()
+                commandQueue.addAll(route.commands)
+                processNextQueuedCommand()
             }
 
-            is VoiceCommand.Unknown -> {
+            is RouteResult.OfflineChatUnavailable -> {
+                speak(route.politeTeluguReply, addToChat = true, mood = detectedMood)
+            }
+
+            is RouteResult.NeedsAi -> {
                 if (detectedMood == UserMood.LONELY) {
                     showLonelyCard = true
                 }
@@ -668,57 +760,80 @@ fun AiraScreen() {
                             addToChat = true
                         )
                     }
-                } else {
-                    isThinkingAi = true
-                    firstAudioLogged = false
-                    statusText = "ఆలోచిస్తున్నాను..."
-                    playFillerSound()
+                    return
+                }
 
-                    var firstSentenceSpoken = false
-                    var slowNotified = false
-                    val slowFallbackJob = scope.launch {
-                        delay(3000L)
-                        if (isThinkingAi && !firstSentenceSpoken && ttsReady) {
-                            slowNotified = true
-                            applyMoodTts(detectedMood)
-                            tts.speak("నెట్‌వర్క్ కొంచెం స్లోగా ఉంది, ఒక్క క్షణం...", TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
-                        }
+                isThinkingAi = true
+                firstAudioLogged = false
+                statusText = "ఆలోచిస్తున్నాను..."
+                playFillerSound()
+
+                var firstSentenceSpoken = false
+                var slowNotified = false
+                val slowFallbackJob = scope.launch {
+                    delay(3000L)
+                    if (isThinkingAi && !firstSentenceSpoken && ttsReady) {
+                        slowNotified = true
+                        applyMoodTts(detectedMood)
+                        tts.speak("నెట్‌వర్క్ కొంచెం స్లోగా ఉంది, ఒక్క క్షణం...", TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
                     }
+                }
 
-                    scope.launch {
-                        AiChatHelper.askGeminiStream(
-                            question = cmd.rawText,
-                            recentTurns = chatMessages.dropLast(1),
-                            kidsMode = safeModeEnabled,
-                            mood = detectedMood,
-                            voiceName = selectedVoiceName,
-                            onFirstToken = { firstTokMs ->
-                                slowFallbackJob.cancel()
-                                val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
-                                Log.d("AiraLatency", "STT: ${sttMs}ms | AI 1st Token: ${firstTokMs}ms")
-                            },
-                            onSentence = { sentence ->
-                                isThinkingAi = false
-                                if (ttsReady) {
-                                    applyMoodTts(detectedMood)
-                                    if (!firstSentenceSpoken) {
-                                        firstSentenceSpoken = true
-                                        isSpeaking = true
-                                        statusText = sentence
-                                        tts.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, "aira_stream_first")
-                                    } else {
-                                        tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "aira_stream_chunk")
+                // Privacy Rule 4: Send ONLY the user's spoken sentence (never contacts/messages/screen)
+                val safeUserQuestion = route.userSentence
+                scope.launch {
+                    AiChatHelper.askGeminiStream(
+                        question = safeUserQuestion,
+                        mood = detectedMood.name,
+                        voiceName = selectedVoiceName,
+                        onFirstToken = { firstTokMs ->
+                            slowFallbackJob.cancel()
+                            val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
+                            Log.d("AiraLatency", "STT: ${sttMs}ms \vert{} AI 1st Token:${firstTokMs}ms")
+                        },
+                        onSentence = { sentence ->
+                            isThinkingAi = false
+                            if (ttsReady) {
+                                applyMoodTts(detectedMood)
+                                if (!firstSentenceSpoken) {
+                                    firstSentenceSpoken = true
+                                    isSpeaking = true
+                                    statusText = sentence
+                                    tts.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, "aira_stream_first")
+                                } else {
+                                    tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "aira_stream_chunk")
+                                }
+                            }
+                        },
+                        onComplete = { fullReply, firstTokMs ->
+                            slowFallbackJob.cancel()
+                            isThinkingAi = false
+                            aiChatCount++
+
+                            val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
+                            val totalToFirstAudio = if (speechEndTimeMs > 0L) System.currentTimeMillis() - speechEndTimeMs else firstTokMs
+                            AiraSafety.logActivity("⚡ STT:${sttMs}ms | Token:${firstTokMs}ms \vert{} Reply:${totalToFirstAudio}ms")
+
+                            val trimmedReply = fullReply.trimStart()
+                            if (trimmedReply.startsWith("{") || trimmedReply.startsWith("```")) {
+                                // Validate AI structured JSON against fixed AllowedCommand list
+                                when (val parsed = VoiceRouter.parseAndValidateAiResponse(
+                                    rawAiText = fullReply,
+                                    fromDirectUserVoice = true,
+                                    context = localConvContext
+                                )) {
+                                    is AiParsedResult.ActionCommands -> {
+                                        commandQueue.clear()
+                                        commandQueue.addAll(parsed.commands)
+                                        processNextQueuedCommand()
+                                    }
+                                    is AiParsedResult.ChatReply -> {
+                                        localConvContext.addTurn(safeUserQuestion, parsed.replyText)
+                                        speak(parsed.replyText, addToChat = true, mood = detectedMood)
                                     }
                                 }
-                            },
-                            onComplete = { fullReply, firstTokMs ->
-                                slowFallbackJob.cancel()
-                                isThinkingAi = false
-                                aiChatCount++
-                                val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
-                                val totalToFirstAudio = if (speechEndTimeMs > 0L) System.currentTimeMillis() - speechEndTimeMs else firstTokMs
-                                AiraSafety.logActivity("⚡ STT:${sttMs}ms | Token:${firstTokMs}ms | Reply:${totalToFirstAudio}ms")
-
+                            } else {
+                                localConvContext.addTurn(safeUserQuestion, fullReply)
                                 val extraBreak = if (aiChatCount % 8 == 0) {
                                     " మనం చాలాసేపు మాట్లాడుకున్నాం, కాసేపు విశ్రాంతి తీసుకోండి."
                                 } else ""
@@ -738,18 +853,18 @@ fun AiraScreen() {
                                         tts.speak("", TextToSpeech.QUEUE_ADD, null, "aira_utt")
                                     }
                                 }
-                            },
-                            onError = { errMsg ->
-                                slowFallbackJob.cancel()
-                                isThinkingAi = false
-                                if (slowNotified) {
-                                    speak("నెట్‌వర్క్ చాలా స్లోగా ఉంది. దయచేసి కొంచెం సేపు ఆగి అడగండి.", addToChat = true, mood = detectedMood)
-                                } else {
-                                    speak(errMsg, addToChat = true, mood = detectedMood)
-                                }
                             }
-                        )
-                    }
+                        },
+                        onError = { errMsg ->
+                            slowFallbackJob.cancel()
+                            isThinkingAi = false
+                            if (slowNotified) {
+                                speak("నెట్‌వర్క్ చాలా స్లోగా ఉంది. దయచేసి కొంచెం సేపు ఆగి అడగండి.", addToChat = true, mood = detectedMood)
+                            } else {
+                                speak(errMsg, addToChat = true, mood = detectedMood)
+                            }
+                        }
+                    )
                 }
             }
         }
@@ -776,7 +891,7 @@ fun AiraScreen() {
             override fun onReadyForSpeech(params: Bundle?) {
                 isListening = true
                 voiceRmsLevel = 0.08f
-                statusText = "వింటున్నాను... మాట్లాడండి"
+                statusText = if (pendingAction != null) "సరే లేదా వద్దు అని చెప్పండి..." else "వింటున్నాను... మాట్లాడండి"
             }
             override fun onBeginningOfSpeech() {
                 lastSpeechTimeMs = System.currentTimeMillis()
@@ -957,7 +1072,7 @@ fun AiraScreen() {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 200.dp)
+                    .heightIn(max = 210.dp)
                     .verticalScroll(rememberScrollState())
                     .padding(top = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -1056,12 +1171,18 @@ fun AiraScreen() {
                                     pendingAction = null
                                     countdownSeconds = 0
                                     speak("రద్దు చేశాను.")
+                                    if (commandQueue.isNotEmpty()) {
+                                        mainHandler.postDelayed({ processNextQueuedCommand() }, 1000L)
+                                    }
                                 }) { Text("Cancel (రద్దు)") }
                             } else {
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     OutlinedButton(onClick = {
                                         pendingAction = null
                                         speak("సరే, వద్దు.")
+                                        if (commandQueue.isNotEmpty()) {
+                                            mainHandler.postDelayed({ processNextQueuedCommand() }, 1000L)
+                                        }
                                     }) { Text("Vaddu") }
                                     Button(onClick = { isCountingDown = true }) { Text("Sare") }
                                 }
@@ -1078,14 +1199,25 @@ fun AiraScreen() {
                                 val last4 = contact.phone.filter { it.isDigit() }.takeLast(4)
                                 OutlinedButton(
                                     onClick = {
-                                        val msg = disambiguationMessage
+                                        val cmd = disambiguationCommand
                                         disambiguationContacts = emptyList()
-                                        if (msg != null) {
-                                            pendingAction = PendingAction.SendWhatsApp(contact, msg)
-                                            pendingPrompt = "${contact.name} ($last4) కి '$msg' పంపాలా?"
-                                        } else {
-                                            pendingAction = PendingAction.MakeCall(contact)
-                                            pendingPrompt = "${contact.name} ($last4) కి కాల్ చేయాలా?"
+                                        disambiguationCommand = null
+                                        localConvContext.updateContact(contact.name)
+                                        when (cmd?.command) {
+                                            AllowedCommand.SEND_WHATSAPP -> {
+                                                val msg = cmd.message.ifEmpty { "హాయ్" }
+                                                pendingAction = PendingAction.SendWhatsApp(contact, msg)
+                                                pendingPrompt = "${contact.name} ($last4) కి వాట్సాప్‌లో '$msg' పంపాలా?"
+                                            }
+                                            AllowedCommand.SEND_SMS -> {
+                                                val msg = cmd.message.ifEmpty { "హాయ్" }
+                                                pendingAction = PendingAction.SendSms(contact, msg)
+                                                pendingPrompt = "${contact.name} ($last4) కి SMS '$msg' పంపాలా?"
+                                            }
+                                            else -> {
+                                                pendingAction = PendingAction.MakeCall(contact)
+                                                pendingPrompt = "${contact.name} ($last4) కి కాల్ చేయాలా?"
+                                            }
                                         }
                                         speak(pendingPrompt)
                                     },
@@ -1309,7 +1441,6 @@ fun AiraScreen() {
         }
     }
 
-    // Voice Settings Screen (Step 1)
     if (showVoiceSettingsDialog) {
         val sampleLine = "నమస్కారం అండీ! నేను మీ ఐరాని, ఈ రోజు మీకు ఎలా సహాయం చేయగలను?"
         AlertDialog(
@@ -1393,7 +1524,6 @@ fun AiraScreen() {
         )
     }
 
-    // Hidden Family Voice Comparison Screen (5x tap on "Aira")
     if (showVoiceTestScreen) {
         val sampleSentences = listOf(
             "నమస్కారం అండీ! నేను మీ ఐరాని, ఈ రోజు మీకు ఎలా సహాయం చేయగలను?",
@@ -1910,6 +2040,17 @@ private fun MicIcon(muted: Boolean, tint: Color, modifier: Modifier = Modifier) 
     }
 }
 
+private fun isNetworkAvailable(context: Context): Boolean {
+    return try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Exception) {
+        false
+    }
+}
+
 private fun executePendingAction(
     context: Context,
     action: PendingAction,
@@ -1928,10 +2069,19 @@ private fun executePendingAction(
         is PendingAction.SendWhatsApp -> {
             val digits = action.contact.phone.filter { it.isDigit() }
             val formatted = if (digits.length == 10) "91$digits" else digits
-            val url = "https://wa.me/$formatted?text=${Uri.encode(action.message)}"
+            val url = "[https://wa.me/$formatted?text=$](https://wa.me/$formatted?text=$){Uri.encode(action.message)}"
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             AiraSafety.logActivity("${action.contact.name} కి వాట్సాప్ ఓపెన్ చేశాను")
             speak("వాట్సాప్ ఓపెన్ చేస్తున్నాను. Send నొక్కండి.", false)
+        }
+        is PendingAction.SendSms -> {
+            val smsUri = Uri.parse("smsto:${action.contact.phone}")
+            val smsIntent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
+                putExtra("sms_body", action.message)
+            }
+            context.startActivity(smsIntent)
+            AiraSafety.logActivity("${action.contact.name} కి SMS ఓపెన్ చేశాను")
+            speak("SMS యాప్ ఓపెన్ చేస్తున్నాను. Send నొక్కండి.", false)
         }
         is PendingAction.SetAlarm -> {
             val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
@@ -2010,7 +2160,7 @@ private fun getBestLocationLink(context: Context): String {
         val net = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
         val best = gps ?: net
         if (best != null) {
-            "https://maps.google.com/?q=${best.latitude},${best.longitude}"
+            "[https://maps.google.com/?q=$](https://maps.google.com/?q=$){best.latitude},${best.longitude}"
         } else {
             "లొకేషన్ అందుబాటులో లేదు"
         }
@@ -2025,7 +2175,7 @@ private fun toggleTorch(context: Context, turnOn: Boolean, speak: (String) -> Un
         val camId = cm.cameraIdList.firstOrNull() ?: return
         cm.setTorchMode(camId, turnOn)
         speak(if (turnOn) "టార్చ్ ఆన్ చేశాను." else "టార్చ్ ఆఫ్ చేశాను.")
-    } catch (e: Exception) {
+    } catch (_: Exception) {
         speak("టార్చ్ ఆన్ కాలేదు.")
     }
 }
