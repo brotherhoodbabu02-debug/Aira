@@ -174,6 +174,7 @@ fun AiraScreen() {
     var isMuted by remember { mutableStateOf(false) }
     var micServiceStarted by remember { mutableStateOf(false) }
     var lastSpeechTimeMs by remember { mutableLongStateOf(0L) }
+    var emptyListenRetries by remember { mutableIntStateOf(0) }
     var voiceRmsLevel by remember { mutableFloatStateOf(0f) }
     var currentMood by remember { mutableStateOf(UserMood.CALM) }
 
@@ -269,7 +270,7 @@ fun AiraScreen() {
                                     if (handsFreeActive && !isMuted && !isCountingDown && !isListening && !isSpeaking && !isThinkingAi) {
                                         startListeningRef?.invoke()
                                     }
-                                }, 350L)
+                                }, 450L)
                             }
                         }
                     }
@@ -388,6 +389,7 @@ fun AiraScreen() {
     LaunchedEffect(handsFreeActive) {
         if (handsFreeActive) {
             lastSpeechTimeMs = System.currentTimeMillis()
+            emptyListenRetries = 0
             try {
                 HandsFreeMicService.start(context)
                 micServiceStarted = true
@@ -458,6 +460,7 @@ fun AiraScreen() {
         if (granted) {
             handsFreeActive = true
             isMuted = false
+            emptyListenRetries = 0
             lastSpeechTimeMs = System.currentTimeMillis()
             startListeningRef?.invoke()
         } else {
@@ -484,6 +487,7 @@ fun AiraScreen() {
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         handsFreeActive = false
         isMuted = false
+        emptyListenRetries = 0
         voiceRmsLevel = 0f
         commandQueue.clear()
         pendingAction = null
@@ -766,6 +770,7 @@ fun AiraScreen() {
 
     fun handleCommand(rawText: String) {
         lastSpeechTimeMs = System.currentTimeMillis()
+        emptyListenRetries = 0
         val lower = rawText.trim().lowercase(Locale.ROOT)
 
         if (lower == "ఆగు" || lower == "aagu" || lower == "ఆపు" || lower == "stop") {
@@ -900,8 +905,8 @@ fun AiraScreen() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "te-IN")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
         }
         speechRecognizer.setRecognitionListener(object : RecognitionListener {
@@ -912,6 +917,7 @@ fun AiraScreen() {
             }
             override fun onBeginningOfSpeech() {
                 lastSpeechTimeMs = System.currentTimeMillis()
+                emptyListenRetries = 0
             }
             override fun onRmsChanged(rmsdB: Float) {
                 voiceRmsLevel = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
@@ -926,22 +932,23 @@ fun AiraScreen() {
             override fun onError(error: Int) {
                 isListening = false
                 voiceRmsLevel = 0f
-                val withinSilenceLimit = System.currentTimeMillis() - lastSpeechTimeMs < 30_000L
-                if (handsFreeActive && !isMuted && withinSilenceLimit && !isSpeaking && !isThinkingAi) {
+                emptyListenRetries++
+                val canRetry = handsFreeActive && !isMuted && !isSpeaking && !isThinkingAi && emptyListenRetries <= 2
+                if (canRetry) {
                     mainHandler.postDelayed({
-                        if (handsFreeActive && !isMuted && !isListening && !isSpeaking && !isThinkingAi &&
-                            (System.currentTimeMillis() - lastSpeechTimeMs < 30_000L)
-                        ) {
+                        if (handsFreeActive && !isMuted && !isListening && !isSpeaking && !isThinkingAi) {
                             startListeningRef?.invoke()
                         }
-                    }, 350L)
-                } else if (!handsFreeActive) {
-                    statusText = "సరిగ్గా వినిపించలేదు. మళ్ళీ గోళం నొక్కండి."
+                    }, 1000L)
+                } else {
+                    handsFreeActive = false
+                    statusText = "మాట్లాడటానికి గోళం నొక్కండి"
                 }
             }
             override fun onResults(results: Bundle?) {
                 isListening = false
                 voiceRmsLevel = 0f
+                emptyListenRetries = 0
                 sttDoneTimeMs = System.currentTimeMillis()
                 if (speechEndTimeMs > 0L) {
                     Log.d("AiraLatency", "STT time: ${sttDoneTimeMs - speechEndTimeMs}ms")
@@ -950,10 +957,9 @@ fun AiraScreen() {
                 val best = matches?.firstOrNull().orEmpty()
                 if (best.isNotEmpty()) {
                     handleCommand(best)
-                } else if (handsFreeActive && !isMuted && (System.currentTimeMillis() - lastSpeechTimeMs < 30_000L)) {
-                    mainHandler.postDelayed({
-                        if (handsFreeActive && !isMuted && !isListening) startListeningRef?.invoke()
-                    }, 350L)
+                } else {
+                    handsFreeActive = false
+                    statusText = "మాట్లాడటానికి గోళం నొక్కండి"
                 }
             }
             override fun onPartialResults(partialResults: Bundle?) {}
@@ -971,6 +977,7 @@ fun AiraScreen() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
                 handsFreeActive = false
                 isMuted = false
+                emptyListenRetries = 0
                 voiceRmsLevel = 0f
                 micServiceStarted = false
                 try { speechRecognizer.stopListening() } catch (_: Exception) { }
@@ -1263,6 +1270,7 @@ fun AiraScreen() {
                     enabled = !isThinkingAi,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        emptyListenRetries = 0
                         if (isSpeaking) {
                             handsFreeActive = true
                             isMuted = false
@@ -1417,6 +1425,7 @@ fun AiraScreen() {
                     )
                     .clickable {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        emptyListenRetries = 0
                         if (!handsFreeActive) {
                             handsFreeActive = true
                             isMuted = false
@@ -2054,8 +2063,11 @@ private fun isNetworkAvailable(context: Context): Boolean {
         val net = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(net) ?: return false
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: SecurityException) {
+        // If ACCESS_NETWORK_STATE isn't declared in Manifest, allow network call and handle errors there
+        true
     } catch (_: Exception) {
-        false
+        true
     }
 }
 
