@@ -119,20 +119,6 @@ fun AiraScreen() {
     val speechRecognizer = remember { SpeechRecognizer.createSpeechRecognizer(context) }
     var startListeningRef by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    fun stopAllAudio() {
-        audioDoneJob?.cancel()
-        audioDoneJob = null
-        isSpeaking = false
-        if (ttsReady) {
-            try { tts.stop() } catch (_: Exception) { }
-        }
-        try {
-            activeAudioTrack?.stop()
-            activeAudioTrack?.release()
-        } catch (_: Exception) { }
-        activeAudioTrack = null
-    }
-
     val tts = remember {
         var engine: TextToSpeech? = null
         engine = TextToSpeech(context) { status ->
@@ -172,6 +158,20 @@ fun AiraScreen() {
             }
         }
         engine
+    }
+
+    fun stopAllAudio() {
+        audioDoneJob?.cancel()
+        audioDoneJob = null
+        isSpeaking = false
+        if (ttsReady) {
+            try { tts.stop() } catch (_: Exception) { }
+        }
+        try {
+            activeAudioTrack?.stop()
+            activeAudioTrack?.release()
+        } catch (_: Exception) { }
+        activeAudioTrack = null
     }
 
     fun speak(
@@ -603,7 +603,6 @@ fun AiraScreen() {
             .verticalScroll(rememberScrollState()),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Header
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -631,7 +630,6 @@ fun AiraScreen() {
             }
         }
 
-        // Controls Row
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
@@ -665,7 +663,6 @@ fun AiraScreen() {
             }
         }
 
-        // Crisis Care Card
         if (showCrisisCard) {
             Card(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -701,7 +698,6 @@ fun AiraScreen() {
             }
         }
 
-        // Lonely Card
         if (showLonelyCard) {
             Card(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                 Column(modifier = Modifier.padding(12.dp)) {
@@ -721,7 +717,6 @@ fun AiraScreen() {
             }
         }
 
-        // Safety Alert Card
         val alert = activeAlert
         if (alert != null) {
             Card(
@@ -765,7 +760,6 @@ fun AiraScreen() {
             }
         }
 
-        // Confirmation card with 3s Cancel countdown
         if (pendingAction != null) {
             Card(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                 Column(
@@ -800,7 +794,6 @@ fun AiraScreen() {
             }
         }
 
-        // Disambiguation
         if (disambiguationContacts.isNotEmpty()) {
             Card(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                 Column(modifier = Modifier.padding(12.dp)) {
@@ -828,7 +821,6 @@ fun AiraScreen() {
             }
         }
 
-        // Chat Bubbles
         if (chatMessages.isNotEmpty()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -873,22 +865,18 @@ fun AiraScreen() {
 
         Spacer(Modifier.height(14.dp))
 
-        // Big Hands-Free Mic Button + Interrupt / Stop
         Button(
             onClick = {
                 if (isSpeaking) {
-                    // Step 2: Interrupt Aira mid-speech and listen immediately
                     handsFreeActive = true
                     startListening()
                 } else if (handsFreeActive || isListening) {
-                    // Step 1: Tap again to stop hands-free loop
                     handsFreeActive = false
                     try { speechRecognizer.stopListening() } catch (_: Exception) { }
                     isListening = false
                     stopAllAudio()
                     statusText = "ఆపాను. మళ్ళీ మాట్లాడాలంటే Mic నొక్కండి."
                 } else {
-                    // Step 1: One tap starts continuous loop
                     handsFreeActive = true
                     startListening()
                 }
