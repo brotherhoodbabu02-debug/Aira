@@ -12,6 +12,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
@@ -52,7 +53,7 @@ class GeminiLiveManager(private val context: Context) {
             isTurnActive = false
             pendingTurnText = null
             disconnect()
-            listener?.onFallbackNeeded("Live timeout (5.5s)", false)
+            listener?.onFallbackNeeded("Live timeout (8s)", false)
         }
     }
 
@@ -62,7 +63,7 @@ class GeminiLiveManager(private val context: Context) {
 
     private fun startTimeout() {
         mainHandler.removeCallbacks(timeoutRunnable)
-        mainHandler.postDelayed(timeoutRunnable, 5500L)
+        mainHandler.postDelayed(timeoutRunnable, 8000L)
     }
 
     private fun cancelTimeout() {
@@ -145,6 +146,10 @@ class GeminiLiveManager(private val context: Context) {
 
                 override fun onMessage(ws: WebSocket, text: String) {
                     handleServerJson(text, voiceName, mood)
+                }
+
+                override fun onMessage(ws: WebSocket, bytes: ByteString) {
+                    handleServerJson(bytes.utf8(), voiceName, mood)
                 }
 
                 override fun onClosing(ws: WebSocket, code: Int, reason: String) {
@@ -234,7 +239,7 @@ class GeminiLiveManager(private val context: Context) {
                 }
 
                 if (sc.has("modelTurn")) {
-                    val mt = json.getJSONObject("serverContent").getJSONObject("modelTurn")
+                    val mt = sc.getJSONObject("modelTurn")
                     val parts = mt.optJSONArray("parts")
                     if (parts != null) {
                         for (i in 0 until parts.length()) {
