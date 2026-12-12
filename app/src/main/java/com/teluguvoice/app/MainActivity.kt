@@ -27,6 +27,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.telephony.SmsManager
 import android.util.Base64
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -88,6 +89,10 @@ fun AiraScreen() {
     var micServiceStarted by remember { mutableStateOf(false) }
     var lastSpeechTimeMs by remember { mutableLongStateOf(0L) }
 
+    var speechEndTimeMs by remember { mutableLongStateOf(0L) }
+    var sttDoneTimeMs by remember { mutableLongStateOf(0L) }
+    var firstAudioLogged by remember { mutableStateOf(false) }
+
     var safeModeEnabled by remember { mutableStateOf(true) }
     var onlineAiEnabled by remember { mutableStateOf(false) }
     var realVoiceEnabled by remember { mutableStateOf(true) }
@@ -137,19 +142,30 @@ fun AiraScreen() {
                 }
                 engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
-                        mainHandler.post { isSpeaking = true }
+                        mainHandler.post {
+                            if (utteranceId == "aira_stream_first" && !firstAudioLogged && speechEndTimeMs > 0L) {
+                                firstAudioLogged = true
+                                val firstAudioMs = System.currentTimeMillis() - speechEndTimeMs
+                                Log.d("AiraLatency", "First audio started: ${firstAudioMs}ms after speech end")
+                            }
+                            if (utteranceId != "aira_filler") {
+                                isSpeaking = true
+                            }
+                        }
                     }
 
                     override fun onDone(utteranceId: String?) {
                         mainHandler.post {
+                            if (utteranceId == "aira_filler") return@post
+                            if (utteranceId == "aira_stream_chunk") return@post
                             isSpeaking = false
                             lastSpeechTimeMs = System.currentTimeMillis()
-                            if (handsFreeActive && pendingAction == null && !isListening) {
+                            if (handsFreeActive && pendingAction == null && !isListening && !isThinkingAi) {
                                 mainHandler.postDelayed({
-                                    if (handsFreeActive && !isListening && !isSpeaking) {
+                                    if (handsFreeActive && !isListening && !isSpeaking && !isThinkingAi) {
                                         startListeningRef?.invoke()
                                     }
-                                }, 450L)
+                                }, 350L)
                             }
                         }
                     }
@@ -177,6 +193,33 @@ fun AiraScreen() {
             activeAudioTrack?.release()
         } catch (_: Exception) { }
         activeAudioTrack = null
+    }
+
+    fun applyMoodTts(mood: UserMood) {
+        if (!ttsReady) return
+        when (mood) {
+            UserMood.SAD, UserMood.LONELY -> {
+                tts.setSpeechRate(0.88f)
+                tts.setPitch(0.96f)
+            }
+            UserMood.HAPPY -> {
+                tts.setSpeechRate(1.05f)
+                tts.setPitch(1.04f)
+            }
+            UserMood.CALM -> {
+                tts.setSpeechRate(1.0f)
+                tts.setPitch(1.0f)
+            }
+        }
+    }
+
+    fun playFillerSound() {
+        if (!ttsReady) return
+        val fillers = listOf("హమ్మ్...", "సరే...")
+        val chosen = fillers[(System.currentTimeMillis() % fillers.size).toInt()]
+        tts.setSpeechRate(1.05f)
+        tts.setPitch(1.0f)
+        tts.speak(chosen, TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
     }
 
     fun speak(
@@ -220,7 +263,7 @@ fun AiraScreen() {
 
                     val durationMs = (pcmBytes.size.toLong() * 1000L) / 48000L
                     audioDoneJob = scope.launch {
-                        delay(durationMs + 450L)
+                        delay(durationMs + 350L)
                         isSpeaking = false
                         lastSpeechTimeMs = System.currentTimeMillis()
                         if (handsFreeActive && pendingAction == null && !isListening) {
@@ -233,20 +276,7 @@ fun AiraScreen() {
         }
 
         if (ttsReady) {
-            when (mood) {
-                UserMood.SAD, UserMood.LONELY -> {
-                    tts.setSpeechRate(0.85f)
-                    tts.setPitch(0.95f)
-                }
-                UserMood.HAPPY -> {
-                    tts.setSpeechRate(1.02f)
-                    tts.setPitch(1.04f)
-                }
-                UserMood.CALM -> {
-                    tts.setSpeechRate(0.95f)
-                    tts.setPitch(1.0f)
-                }
-            }
+            applyMoodTts(mood)
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
         }
     }
@@ -536,32 +566,83 @@ fun AiraScreen() {
                     }
                 } else {
                     isThinkingAi = true
+                    firstAudioLogged = false
                     statusText = "ఆలోచిస్తున్నాను..."
+                    playFillerSound()
+
+                    var firstSentenceSpoken = false
+                    var slowNotified = false
+                    val slowFallbackJob = scope.launch {
+                        delay(3000L)
+                        if (isThinkingAi && !firstSentenceSpoken && ttsReady) {
+                            slowNotified = true
+                            applyMoodTts(detectedMood)
+                            tts.speak("నెట్‌వర్క్ కొంచెం స్లోగా ఉంది, ఒక్క క్షణం...", TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
+                        }
+                    }
+
                     scope.launch {
-                        val result = AiChatHelper.askGemini(
+                        AiChatHelper.askGeminiStream(
                             question = cmd.rawText,
                             recentTurns = chatMessages.dropLast(1),
                             kidsMode = safeModeEnabled,
                             mood = detectedMood,
-                            wantVoice = realVoiceEnabled
-                        )
-                        isThinkingAi = false
-                        when (result) {
-                            is AiResult.Success -> {
+                            onFirstToken = { firstTokMs ->
+                                slowFallbackJob.cancel()
+                                val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
+                                Log.d("AiraLatency", "STT: ${sttMs}ms | AI 1st Token: ${firstTokMs}ms")
+                            },
+                            onSentence = { sentence ->
+                                if (ttsReady) {
+                                    applyMoodTts(detectedMood)
+                                    if (!firstSentenceSpoken) {
+                                        firstSentenceSpoken = true
+                                        isSpeaking = true
+                                        statusText = sentence
+                                        tts.speak(sentence, TextToSpeech.QUEUE_FLUSH, null, "aira_stream_first")
+                                    } else {
+                                        tts.speak(sentence, TextToSpeech.QUEUE_ADD, null, "aira_stream_chunk")
+                                    }
+                                }
+                            },
+                            onComplete = { fullReply, firstTokMs ->
+                                slowFallbackJob.cancel()
+                                isThinkingAi = false
                                 aiChatCount++
-                                AiraSafety.logActivity("AI ప్రశ్న: ${cmd.rawText.take(25)}")
+                                val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
+                                val totalToFirstAudio = if (speechEndTimeMs > 0L) System.currentTimeMillis() - speechEndTimeMs else firstTokMs
+                                AiraSafety.logActivity("⚡ STT:${sttMs}ms | Token:${firstTokMs}ms | Reply:${totalToFirstAudio}ms")
+
                                 val extraBreak = if (aiChatCount % 8 == 0) {
-                                    " మనం చాలాసేపు మాట్లాడుకున్నాం, కాసేపు విశ్రాంతి తీసుకోండి లేదా బయట తిరిగి రండి."
+                                    " మనం చాలాసేపు మాట్లాడుకున్నాం, కాసేపు విశ్రాంతి తీసుకోండి."
                                 } else ""
-                                speak(
-                                    text = result.reply + extraBreak,
-                                    addToChat = true,
-                                    mood = detectedMood,
-                                    realAudioBase64 = result.audioBase64
-                                )
+                                val finalDisplay = fullReply + extraBreak
+                                statusText = finalDisplay
+                                chatMessages.add(ChatTurn(isUser = false, text = finalDisplay))
+                                if (chatMessages.size > 12) chatMessages.removeAt(0)
+
+                                if (ttsReady) {
+                                    if (!firstSentenceSpoken) {
+                                        applyMoodTts(detectedMood)
+                                        isSpeaking = true
+                                        tts.speak(finalDisplay, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
+                                    } else if (extraBreak.isNotEmpty()) {
+                                        tts.speak(extraBreak, TextToSpeech.QUEUE_ADD, null, "aira_utt")
+                                    } else {
+                                        tts.speak("", TextToSpeech.QUEUE_ADD, null, "aira_utt")
+                                    }
+                                }
+                            },
+                            onError = { errMsg ->
+                                slowFallbackJob.cancel()
+                                isThinkingAi = false
+                                if (slowNotified) {
+                                    speak("నెట్‌వర్క్ చాలా స్లోగా ఉంది. దయచేసి కొంచెం సేపు ఆగి అడగండి.", addToChat = true, mood = detectedMood)
+                                } else {
+                                    speak(errMsg, addToChat = true, mood = detectedMood)
+                                }
                             }
-                            is AiResult.Error -> speak(result.message, addToChat = true, mood = detectedMood)
-                        }
+                        )
                     }
                 }
             }
@@ -580,6 +661,9 @@ fun AiraScreen() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "te-IN")
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
         }
         speechRecognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
@@ -591,24 +675,32 @@ fun AiraScreen() {
             }
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() { isListening = false }
+            override fun onEndOfSpeech() {
+                isListening = false
+                speechEndTimeMs = System.currentTimeMillis()
+                Log.d("AiraLatency", "End of speech detected")
+            }
             override fun onError(error: Int) {
                 isListening = false
                 val withinSilenceLimit = System.currentTimeMillis() - lastSpeechTimeMs < 30_000L
                 if (handsFreeActive && withinSilenceLimit && !isSpeaking && !isThinkingAi) {
                     mainHandler.postDelayed({
-                        if (handsFreeActive && !isListening && !isSpeaking &&
+                        if (handsFreeActive && !isListening && !isSpeaking && !isThinkingAi &&
                             (System.currentTimeMillis() - lastSpeechTimeMs < 30_000L)
                         ) {
                             startListeningRef?.invoke()
                         }
-                    }, 500L)
+                    }, 350L)
                 } else if (!handsFreeActive) {
                     statusText = "సరిగ్గా వినిపించలేదు. మళ్ళీ Mic నొక్కండి."
                 }
             }
             override fun onResults(results: Bundle?) {
                 isListening = false
+                sttDoneTimeMs = System.currentTimeMillis()
+                if (speechEndTimeMs > 0L) {
+                    Log.d("AiraLatency", "STT time: ${sttDoneTimeMs - speechEndTimeMs}ms")
+                }
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val best = matches?.firstOrNull().orEmpty()
                 if (best.isNotEmpty()) {
@@ -616,7 +708,7 @@ fun AiraScreen() {
                 } else if (handsFreeActive && (System.currentTimeMillis() - lastSpeechTimeMs < 30_000L)) {
                     mainHandler.postDelayed({
                         if (handsFreeActive && !isListening) startListeningRef?.invoke()
-                    }, 500L)
+                    }, 350L)
                 }
             }
             override fun onPartialResults(partialResults: Bundle?) {}
