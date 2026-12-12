@@ -18,7 +18,15 @@ object LocalVoiceCache {
         "రద్దు చేశాను." to "raddu_chesanu.pcm",
         "రద్దు చేశాను" to "raddu_chesanu.pcm",
         "సరే, వద్దు." to "sare_vaddu.pcm",
-        "సరే, వద్దు" to "sare_vaddu.pcm"
+        "సరే, వద్దు" to "sare_vaddu.pcm",
+        "టార్చ్ ఆన్ చేశాను." to "torch_on.pcm",
+        "టార్చ్ ఆఫ్ చేశాను." to "torch_off.pcm",
+        "అలారం సెట్ చేస్తున్నాను." to "alarm_set.pcm",
+        "కొత్త మెసేజ్‌లు ఏమీ లేవు." to "no_msgs.pcm",
+        "కిడ్స్ సేఫ్ మోడ్ ఆఫ్ చేశాను." to "kids_off.pcm",
+        "కిడ్స్ సేఫ్ మోడ్ ఆన్ చేశాను. ఇప్పుడు పిల్లల కోసం సురక్షితంగా ఉంటుంది." to "kids_on.pcm",
+        "వాట్సాప్ ఓపెన్ చేస్తున్నాను. Send నొక్కండి." to "whatsapp_open.pcm",
+        "SMS యాప్ ఓపెన్ చేస్తున్నాను. Send నొక్కండి." to "sms_open.pcm"
     )
 
     private fun cacheDir(context: Context): File {
