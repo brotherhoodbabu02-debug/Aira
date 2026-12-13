@@ -1,9 +1,9 @@
 package com.teluguvoice.app
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -12,26 +12,50 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-class GeminiLiveManager {
+class GeminiLiveManager(private val context: Context) {
+
+    interface Listener {
+        fun onFirstAudio(latencyMs: Long)
+        fun onTranscriptChunk(text: String)
+        fun onTurnCompleted(fullText: String)
+        fun onFallbackNeeded(reason: String, isRateLimit: Boolean)
+    }
+
+    interface LiveVoiceListener {
+        fun onConnected()
+        fun onUserTranscript(text: String)
+        fun onAiTranscript(text: String)
+        fun onAiSpeakingState(speaking: Boolean)
+        fun onToolCall(callId: String, name: String, args: JSONObject)
+        fun onTurnComplete()
+        fun onError(reason: String, isRateLimit: Boolean)
+        fun onClosed()
+    }
 
     private val client = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+    private var listener: Listener? = null
+    private var voiceListener: LiveVoiceListener? = null
 
     @Volatile private var activeWs: WebSocket? = null
     @Volatile private var lastResumptionHandle: String? = null
@@ -49,18 +73,14 @@ class GeminiLiveManager {
     private val isAiSpeaking = AtomicBoolean(false)
     private var micThread: Thread? = null
 
-    interface LiveVoiceListener {
-        fun onConnected()
-        fun onUserTranscript(text: String)
-        fun onAiTranscript(text: String)
-        fun onAiSpeakingState(speaking: Boolean)
-        fun onToolCall(callId: String, name: String, args: JSONObject)
-        fun onTurnComplete()
-        fun onError(reason: String)
-        fun onClosed()
+    fun setListener(l: Listener) {
+        this.listener = l
     }
 
-    private var voiceListener: LiveVoiceListener? = null
+    private fun workerTokenUrl(): String {
+        val domain = "telugu-voice-ai.brotherhoodbabu02.workers.dev"
+        return "https:" + "//" + domain + "/live_token"
+    }
 
     private fun buildWsUrl(token: String): String {
         val host = "generativelanguage.googleapis.com"
@@ -80,7 +100,7 @@ class GeminiLiveManager {
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .setContentType(AudioFormat.CONTENT_TYPE_SPEECH)
                     .build()
             )
             .setAudioFormat(
@@ -95,21 +115,208 @@ class GeminiLiveManager {
             .build()
     }
 
-    fun startVoiceSession(
-        ephemeralToken: String,
-        modelName: String = "models/gemini-4-live",
+    private fun fetchTokenSync(voiceName: String, kidsMode: Boolean): Triple<String?, String, Boolean> {
+        return try {
+            val bodyJson = JSONObject()
+                .put("voice", voiceName)
+                .put("kidsMode", kidsMode)
+                .toString()
+            val req = Request.Builder()
+                .url(workerTokenUrl())
+                .post(bodyJson.toRequestBody(jsonMedia))
+                .build()
+            client.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (res.code == 429) {
+                    UsageQuotaManager.report429RateLimit()
+                    return Triple(null, "Rate limit (429)", true)
+                }
+                if (!res.isSuccessful) {
+                    return Triple(null, "Token HTTP ${res.code}", false)
+                }
+                val j = JSONObject(raw)
+                val tok = j.optString("token", "")
+                val model = j.optString("model", "models/gemini-4-live")
+                if (tok.isBlank()) {
+                    Triple(null, "Empty live token", false)
+                } else {
+                    activeModel = model
+                    Triple(tok, "", false)
+                }
+            }
+        } catch (e: Exception) {
+            Triple(null, e.message ?: "Token network error", false)
+        }
+    }
+
+    // Stage 14 Text-Turn Live Helper (backward-compatible)
+    fun sendTextTurn(promptText: String, voiceName: String, mood: String) {
+        Thread {
+            val startMs = System.currentTimeMillis()
+            val (token, err, is429) = fetchTokenSync(voiceName, kidsMode = false)
+            if (token == null) {
+                mainHandler.post { listener?.onFallbackNeeded(err, is429) }
+                return@Thread
+            }
+
+            val settled = AtomicBoolean(false)
+            val firstAudioSent = AtomicBoolean(false)
+            val transcriptBuf = StringBuilder()
+
+            try {
+                audioTrack?.stop()
+                audioTrack?.release()
+            } catch (_: Throwable) {}
+            val track = createAudioTrack24k().apply { play() }
+            audioTrack = track
+
+            val req = Request.Builder().url(buildWsUrl(token)).build()
+            val ws = client.newWebSocket(req, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    val setupObj = JSONObject().apply {
+                        put("model", activeModel)
+                        put("generationConfig", JSONObject().apply {
+                            put("responseModalities", JSONArray().put("AUDIO"))
+                            put("speechConfig", JSONObject().apply {
+                                put("voiceConfig", JSONObject().apply {
+                                    put("prebuiltVoiceConfig", JSONObject().apply {
+                                        put("voiceName", voiceName)
+                                    })
+                                })
+                            })
+                        })
+                        put("outputAudioTranscription", JSONObject())
+                        put("contextWindowCompression", JSONObject().apply {
+                            put("slidingWindow", JSONObject())
+                        })
+                        put("sessionResumption", JSONObject().apply {
+                            if (!lastResumptionHandle.isNullOrBlank()) put("handle", lastResumptionHandle)
+                        })
+                    }
+                    webSocket.send(JSONObject().put("setup", setupObj).toString())
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    onMessage(webSocket, bytes.utf8())
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    try {
+                        val json = JSONObject(text)
+                        if (json.has("setupComplete")) {
+                            val clientContent = JSONObject().put(
+                                "clientContent",
+                                JSONObject()
+                                    .put("turns", JSONArray().put(
+                                        JSONObject()
+                                            .put("role", "user")
+                                            .put("parts", JSONArray().put(JSONObject().put("text", promptText)))
+                                    ))
+                                    .put("turnComplete", true)
+                            )
+                            webSocket.send(clientContent.toString())
+                            return
+                        }
+
+                        json.optJSONObject("sessionResumptionUpdate")?.let { upd ->
+                            if (upd.optBoolean("resumable", false)) {
+                                val h = upd.optString("newHandle", "")
+                                if (h.isNotBlank()) lastResumptionHandle = h
+                            }
+                        }
+
+                        val sc = json.optJSONObject("serverContent") ?: return
+                        sc.optJSONObject("outputTranscription")?.optString("text", "")?.let { chunk ->
+                            if (chunk.isNotEmpty()) {
+                                transcriptBuf.append(chunk)
+                                val snapshot = transcriptBuf.toString()
+                                mainHandler.post { listener?.onTranscriptChunk(snapshot) }
+                            }
+                        }
+
+                        val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts")
+                        if (parts != null) {
+                            for (i in 0 until parts.length()) {
+                                val part = parts.getJSONObject(i)
+                                part.optString("text", "").takeIf { it.isNotEmpty() }?.let { txt ->
+                                    if (transcriptBuf.isEmpty()) transcriptBuf.append(txt)
+                                }
+                                val b64 = part.optJSONObject("inlineData")?.optString("data", "") ?: ""
+                                if (b64.isNotEmpty()) {
+                                    val pcm = Base64.decode(b64, Base64.DEFAULT)
+                                    if (firstAudioSent.compareAndSet(false, true)) {
+                                        val lat = System.currentTimeMillis() - startMs
+                                        mainHandler.post { listener?.onFirstAudio(lat) }
+                                    }
+                                    try { track.write(pcm, 0, pcm.size) } catch (_: Throwable) {}
+                                }
+                            }
+                        }
+
+                        if (sc.optBoolean("turnComplete", false) && settled.compareAndSet(false, true)) {
+                            webSocket.close(1000, "Done")
+                            val finalTxt = transcriptBuf.toString().trim()
+                            mainHandler.post { listener?.onTurnCompleted(finalTxt) }
+                        }
+                    } catch (_: Throwable) {}
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (settled.compareAndSet(false, true)) {
+                        val is429 = response?.code == 429
+                        if (is429) UsageQuotaManager.report429RateLimit()
+                        mainHandler.post {
+                            listener?.onFallbackNeeded(t.message ?: "Live socket error", is429)
+                        }
+                    }
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(1000, null)
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    if (settled.compareAndSet(false, true)) {
+                        mainHandler.post {
+                            listener?.onFallbackNeeded("Live closed ($code)", false)
+                        }
+                    }
+                }
+            })
+            activeWs = ws
+
+            mainHandler.postDelayed({
+                if (settled.compareAndSet(false, true)) {
+                    try { ws.close(1000, "Timeout") } catch (_: Throwable) {}
+                    listener?.onFallbackNeeded("Live timeout (8.5s)", false)
+                }
+            }, 8500)
+        }.start()
+    }
+
+    // Stage 15 Step 2 & 3: Real-Time Speech-to-Speech + Interruption + Function Calling
+    fun startLiveConversation(
         voiceName: String = "Despina",
+        kidsMode: Boolean = false,
         toolsDeclarations: JSONArray? = null,
         listener: LiveVoiceListener
     ) {
         stopVoiceSession()
-        activeToken = ephemeralToken
-        activeModel = modelName
         activeVoice = voiceName
         activeToolsJson = toolsDeclarations
         voiceListener = listener
         isStreamingVoiceSession = true
-        connectVoiceWebSocket(ephemeralToken)
+
+        Thread {
+            val (token, err, is429) = fetchTokenSync(voiceName, kidsMode)
+            if (token == null) {
+                isStreamingVoiceSession = false
+                mainHandler.post { voiceListener?.onError(err, is429) }
+                return@Thread
+            }
+            activeToken = token
+            connectVoiceWebSocket(token)
+        }.start()
     }
 
     private fun connectVoiceWebSocket(token: String) {
@@ -180,7 +387,6 @@ class GeminiLiveManager {
                         return
                     }
 
-                    // Step 3 hook: Function Calling from Live API
                     json.optJSONObject("toolCall")?.let { tc ->
                         val calls = tc.optJSONArray("functionCalls")
                         if (calls != null) {
@@ -196,7 +402,6 @@ class GeminiLiveManager {
 
                     val sc = json.optJSONObject("serverContent") ?: return
 
-                    // Interruption (Barge-in): User started speaking while Despina was talking
                     if (sc.optBoolean("interrupted", false)) {
                         interruptPlayback()
                     }
@@ -217,18 +422,13 @@ class GeminiLiveManager {
                     if (parts != null) {
                         for (i in 0 until parts.length()) {
                             val part = parts.getJSONObject(i)
-                            val inlineData = part.optJSONObject("inlineData")
-                            if (inlineData != null) {
-                                val b64 = inlineData.optString("data", "")
-                                if (b64.isNotEmpty()) {
-                                    val pcm = Base64.decode(b64, Base64.DEFAULT)
-                                    if (isAiSpeaking.compareAndSet(false, true)) {
-                                        mainHandler.post { voiceListener?.onAiSpeakingState(true) }
-                                    }
-                                    try {
-                                        audioTrack?.write(pcm, 0, pcm.size)
-                                    } catch (_: Throwable) {}
+                            val b64 = part.optJSONObject("inlineData")?.optString("data", "") ?: ""
+                            if (b64.isNotEmpty()) {
+                                val pcm = Base64.decode(b64, Base64.DEFAULT)
+                                if (isAiSpeaking.compareAndSet(false, true)) {
+                                    mainHandler.post { voiceListener?.onAiSpeakingState(true) }
                                 }
+                                try { audioTrack?.write(pcm, 0, pcm.size) } catch (_: Throwable) {}
                             }
                         }
                     }
@@ -245,9 +445,11 @@ class GeminiLiveManager {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (isStreamingVoiceSession) {
+                    val is429 = response?.code == 429
+                    if (is429) UsageQuotaManager.report429RateLimit()
                     val msg = t.message ?: "Live connection error"
                     stopVoiceSession()
-                    mainHandler.post { voiceListener?.onError(msg) }
+                    mainHandler.post { voiceListener?.onError(msg, is429) }
                 }
             }
 
@@ -281,7 +483,7 @@ class GeminiLiveManager {
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        val chunkBytes = 3200 // 100ms at 16kHz mono 16-bit
+        val chunkBytes = 3200
         val rec = AudioRecord(
             MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             sampleRate,
@@ -290,7 +492,7 @@ class GeminiLiveManager {
             minBuf.coerceAtLeast(chunkBytes * 4)
         )
         if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            mainHandler.post { voiceListener?.onError("Mic init failed") }
+            mainHandler.post { voiceListener?.onError("Mic init failed", false) }
             return
         }
 
@@ -373,11 +575,15 @@ class GeminiLiveManager {
         audioRecord = null
     }
 
+    fun stopPlayback() {
+        interruptPlayback()
+    }
+
     fun stopVoiceSession() {
         isStreamingVoiceSession = false
         isAiSpeaking.set(false)
         stopMicStreaming()
-        try { activeWs?.close(1000, "User stopped") } catch (_: Throwable) {}
+        try { activeWs?.close(1000, "Stopped") } catch (_: Throwable) {}
         activeWs = null
         try {
             audioTrack?.pause()
@@ -388,145 +594,7 @@ class GeminiLiveManager {
         audioTrack = null
     }
 
-    // Stage 14 backward-compatible text-to-Live-audio helper
-    fun askLive(
-        ephemeralToken: String,
-        userText: String,
-        summary: String,
-        modelName: String = "models/gemini-4-live",
-        voiceName: String = "Despina",
-        onFirstAudio: (Long) -> Unit,
-        onComplete: (String, ByteArray) -> Unit,
-        onError: (String) -> Unit
-    ) {
-        val startMs = System.currentTimeMillis()
-        val settled = AtomicBoolean(false)
-        val firstAudioSent = AtomicBoolean(false)
-        val transcriptBuf = StringBuilder()
-        val pcmBuf = ByteArrayOutputStream()
-        val track = createAudioTrack24k().apply { play() }
-
-        val req = Request.Builder().url(buildWsUrl(ephemeralToken)).build()
-        val ws = client.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                val setupObj = JSONObject().apply {
-                    put("model", modelName)
-                    put("generationConfig", JSONObject().apply {
-                        put("responseModalities", JSONArray().put("AUDIO"))
-                        put("speechConfig", JSONObject().apply {
-                            put("voiceConfig", JSONObject().apply {
-                                put("prebuiltVoiceConfig", JSONObject().apply {
-                                    put("voiceName", voiceName)
-                                })
-                            })
-                        })
-                    })
-                    put("outputAudioTranscription", JSONObject())
-                    put("contextWindowCompression", JSONObject().apply {
-                        put("slidingWindow", JSONObject())
-                    })
-                    put("sessionResumption", JSONObject().apply {
-                        if (!lastResumptionHandle.isNullOrBlank()) put("handle", lastResumptionHandle)
-                    })
-                }
-                webSocket.send(JSONObject().put("setup", setupObj).toString())
-            }
-
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                onMessage(webSocket, bytes.utf8())
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                try {
-                    val json = JSONObject(text)
-                    if (json.has("setupComplete")) {
-                        val prompt = if (summary.isNotBlank()) "Summary: $summary\nUser: $userText" else userText
-                        val clientContent = JSONObject().put(
-                            "clientContent",
-                            JSONObject()
-                                .put("turns", JSONArray().put(
-                                    JSONObject()
-                                        .put("role", "user")
-                                        .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
-                                ))
-                                .put("turnComplete", true)
-                        )
-                        webSocket.send(clientContent.toString())
-                        return
-                    }
-                    json.optJSONObject("sessionResumptionUpdate")?.let { upd ->
-                        if (upd.optBoolean("resumable", false)) {
-                            val h = upd.optString("newHandle", "")
-                            if (h.isNotBlank()) lastResumptionHandle = h
-                        }
-                    }
-                    val sc = json.optJSONObject("serverContent") ?: return
-                    sc.optJSONObject("outputTranscription")?.optString("text", "")?.let {
-                        transcriptBuf.append(it)
-                    }
-                    val parts = sc.optJSONObject("modelTurn")?.optJSONArray("parts")
-                    if (parts != null) {
-                        for (i in 0 until parts.length()) {
-                            val part = parts.getJSONObject(i)
-                            part.optString("text", "").takeIf { it.isNotEmpty() }?.let {
-                                if (transcriptBuf.isEmpty()) transcriptBuf.append(it)
-                            }
-                            val b64 = part.optJSONObject("inlineData")?.optString("data", "") ?: ""
-                            if (b64.isNotEmpty()) {
-                                val pcm = Base64.decode(b64, Base64.DEFAULT)
-                                pcmBuf.write(pcm)
-                                if (firstAudioSent.compareAndSet(false, true)) {
-                                    mainHandler.post { onFirstAudio(System.currentTimeMillis() - startMs) }
-                                }
-                                try { track.write(pcm, 0, pcm.size) } catch (_: Throwable) {}
-                            }
-                        }
-                    }
-                    if (sc.optBoolean("turnComplete", false) && settled.compareAndSet(false, true)) {
-                        webSocket.close(1000, "Done")
-                        val finalTxt = transcriptBuf.toString().trim()
-                        val finalPcm = pcmBuf.toByteArray()
-                        mainHandler.post {
-                            try { track.stop(); track.release() } catch (_: Throwable) {}
-                            onComplete(finalTxt, finalPcm)
-                        }
-                    }
-                } catch (_: Throwable) {}
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (settled.compareAndSet(false, true)) {
-                    mainHandler.post {
-                        try { track.stop(); track.release() } catch (_: Throwable) {}
-                        onError(t.message ?: "Live WebSocket error")
-                    }
-                }
-            }
-
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                webSocket.close(1000, null)
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (settled.compareAndSet(false, true)) {
-                    mainHandler.post {
-                        try { track.stop(); track.release() } catch (_: Throwable) {}
-                        onError("Live closed ($code)")
-                    }
-                }
-            }
-        })
-
-        mainHandler.postDelayed({
-            if (settled.compareAndSet(false, true)) {
-                ws.close(1000, "Timeout")
-                try { track.stop(); track.release() } catch (_: Throwable) {}
-                onError("Live timeout (8.5s)")
-            }
-        }, 8500)
-    }
-
-    fun close() {
+    fun disconnect() {
         stopVoiceSession()
     }
 }
