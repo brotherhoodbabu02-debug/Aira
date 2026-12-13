@@ -100,7 +100,7 @@ class GeminiLiveManager(private val context: Context) {
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                    .setContentType(AudioFormat.CONTENT_TYPE_SPEECH)
+                    .setContentType(1)
                     .build()
             )
             .setAudioFormat(
@@ -149,7 +149,6 @@ class GeminiLiveManager(private val context: Context) {
         }
     }
 
-    // Stage 14 Text-Turn Live Helper (backward-compatible)
     fun sendTextTurn(promptText: String, voiceName: String, mood: String) {
         Thread {
             val startMs = System.currentTimeMillis()
@@ -294,7 +293,6 @@ class GeminiLiveManager(private val context: Context) {
         }.start()
     }
 
-    // Stage 15 Step 2 & 3: Real-Time Speech-to-Speech + Interruption + Function Calling
     fun startLiveConversation(
         voiceName: String = "Despina",
         kidsMode: Boolean = false,
