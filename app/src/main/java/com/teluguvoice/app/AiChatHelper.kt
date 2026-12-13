@@ -10,9 +10,19 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 sealed class AiResult {
-    data class Success(val text: String, val audioBase64: String = "") : AiResult()
+    data class Success(
+        val text: String,
+        val audioBase64: String = "",
+        val emotion: String = "neutral"
+    ) : AiResult()
     data class Error(val message: String, val isRateLimit: Boolean = false) : AiResult()
 }
+
+data class EmotionParsedReply(
+    val emotion: String,
+    val reply: String,
+    val isActionJson: Boolean = false
+)
 
 data class LiveTokenResult(
     val ok: Boolean,
@@ -26,6 +36,48 @@ data class LiveTokenResult(
 object AiChatHelper {
     private const val WORKER_URL = "https:" + "//" + "telugu-voice-ai.brotherhoodbabu02.workers.dev"
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun parseEmotionReply(rawText: String): EmotionParsedReply {
+        var cleaned = rawText.trim()
+        if (cleaned.startsWith("```")) {
+            cleaned = cleaned.removePrefix("```json")
+                .removePrefix("```JSON")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+        }
+        if (cleaned.startsWith("{")) {
+            try {
+                val obj = JSONObject(cleaned)
+                if (obj.has("actions") || obj.has("command")) {
+                    return EmotionParsedReply(
+                        emotion = "neutral",
+                        reply = cleaned,
+                        isActionJson = true
+                    )
+                }
+                val emotion = obj.optString("emotion", "neutral").trim().lowercase()
+                val reply = obj.optString("reply", "").trim()
+                if (reply.isNotEmpty()) {
+                    val validEmotion = when (emotion) {
+                        "happy", "funny", "thinking", "sad", "surprised", "neutral" -> emotion
+                        else -> "neutral"
+                    }
+                    return EmotionParsedReply(
+                        emotion = validEmotion,
+                        reply = reply,
+                        isActionJson = false
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return EmotionParsedReply(
+            emotion = "neutral",
+            reply = rawText.trim(),
+            isActionJson = false
+        )
+    }
 
     fun askGeminiStream(
         question: String,
@@ -199,7 +251,9 @@ object AiChatHelper {
             }
 
             val json = JSONObject(body)
-            val reply = json.optString("reply", "")
+            val rawReply = json.optString("reply", "")
+            val parsed = parseEmotionReply(rawReply)
+            val emotion = json.optString("emotion", parsed.emotion).ifEmpty { parsed.emotion }
             val audio = json.optString("audioBase64", "")
             val ttsStatus = json.optInt("ttsStatus", 200)
             if (ttsStatus == 429) {
@@ -207,7 +261,7 @@ object AiChatHelper {
             } else {
                 UsageQuotaManager.reportSuccess()
             }
-            AiResult.Success(text = reply, audioBase64 = audio)
+            AiResult.Success(text = parsed.reply, audioBase64 = audio, emotion = emotion)
         } catch (e: Exception) {
             AiResult.Error(e.message ?: "Network error")
         } finally {
