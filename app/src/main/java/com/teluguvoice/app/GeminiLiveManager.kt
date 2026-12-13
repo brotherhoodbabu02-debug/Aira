@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -88,7 +89,16 @@ class GeminiLiveManager(private val context: Context) {
         return "wss:" + "//" + host + path + "?access_token=" + token
     }
 
+    private fun ensureLoudSpeaker() {
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.mode = AudioManager.MODE_NORMAL
+            am.isSpeakerphoneOn = true
+        } catch (_: Throwable) {}
+    }
+
     private fun createAudioTrack24k(): AudioTrack {
+        ensureLoudSpeaker()
         val sampleRate = 24000
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
@@ -99,7 +109,7 @@ class GeminiLiveManager(private val context: Context) {
         return AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(1)
                     .build()
             )
