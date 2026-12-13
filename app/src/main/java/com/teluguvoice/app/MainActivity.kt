@@ -300,6 +300,8 @@ fun AiraScreen() {
     var isCountingDown by remember { mutableStateOf(false) }
     var disambiguationContacts by remember { mutableStateOf<List<ContactMatch>>(emptyList()) }
     var disambiguationCommand by remember { mutableStateOf<ParsedCommand?>(null) }
+    var disambiguationLiveType by remember { mutableStateOf<AllowedCommand?>(null) }
+    var disambiguationLiveMsg by remember { mutableStateOf("") }
 
     var ttsReady by remember { mutableStateOf(false) }
     var teluguVoices by remember { mutableStateOf<List<Voice>>(emptyList()) }
@@ -996,6 +998,8 @@ fun AiraScreen() {
                     }
                     else -> {
                         disambiguationCommand = cmd
+                        disambiguationLiveType = null
+                        disambiguationLiveMsg = ""
                         disambiguationContacts = matches.take(4)
                         speak("ఒకటి కంటే ఎక్కువ మంది దొరికారు. క్రింద ఎంచుకోండి.", addToChat = true)
                     }
@@ -1076,7 +1080,9 @@ fun AiraScreen() {
                     pendingPrompt = "${c.name} (చివరి 4 అంకెలు $last4) కి కాల్ చేయాలా? సరే అని చెప్పండి."
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "awaiting_user_voice_confirmation"))
                 } else if (matches.size > 1) {
-                    disambiguationCommand = ParsedCommand(AllowedCommand.CALL_CONTACT, contactName = target)
+                    disambiguationCommand = null
+                    disambiguationLiveType = AllowedCommand.CALL_CONTACT
+                    disambiguationLiveMsg = ""
                     disambiguationContacts = matches.take(4)
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "multiple_contacts_found_on_screen"))
                 } else {
@@ -1099,7 +1105,9 @@ fun AiraScreen() {
                     pendingPrompt = "${c.name} ($last4) కి వాట్సాప్‌లో '$msg' పంపాలా? సరే అని చెప్పండి."
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "awaiting_user_voice_confirmation"))
                 } else if (matches.size > 1) {
-                    disambiguationCommand = ParsedCommand(AllowedCommand.SEND_WHATSAPP, contactName = target, message = msg)
+                    disambiguationCommand = null
+                    disambiguationLiveType = AllowedCommand.SEND_WHATSAPP
+                    disambiguationLiveMsg = msg
                     disambiguationContacts = matches.take(4)
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "multiple_contacts_found_on_screen"))
                 } else {
@@ -1711,17 +1719,23 @@ fun AiraScreen() {
                                 OutlinedButton(
                                     onClick = {
                                         val cmd = disambiguationCommand
+                                        val liveType = disambiguationLiveType
+                                        val liveMsg = disambiguationLiveMsg
                                         disambiguationContacts = emptyList()
                                         disambiguationCommand = null
+                                        disambiguationLiveType = null
+                                        disambiguationLiveMsg = ""
                                         localConvContext.updateContact(contact.name)
-                                        when (cmd?.command) {
+                                        val effectiveCmd = cmd?.command ?: liveType
+                                        val effectiveMsg = cmd?.message ?: liveMsg
+                                        when (effectiveCmd) {
                                             AllowedCommand.SEND_WHATSAPP -> {
-                                                val msg = cmd.message.ifEmpty { "హాయ్" }
+                                                val msg = effectiveMsg.ifEmpty { "హాయ్" }
                                                 pendingAction = PendingAction.SendWhatsApp(contact, msg)
                                                 pendingPrompt = "${contact.name} ($last4) కి వాట్సాప్‌లో '$msg' పంపాలా?"
                                             }
                                             AllowedCommand.SEND_SMS -> {
-                                                val msg = cmd.message.ifEmpty { "హాయ్" }
+                                                val msg = effectiveMsg.ifEmpty { "హాయ్" }
                                                 pendingAction = PendingAction.SendSms(contact, msg)
                                                 pendingPrompt = "${contact.name} ($last4) కి SMS '$msg' పంపాలా?"
                                             }
