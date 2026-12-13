@@ -79,6 +79,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
@@ -135,6 +137,75 @@ private val AIRA_VOICE_OPTIONS = listOf(
     VoiceOption("Charon", "Charon (Male)", "Calm & Smooth")
 )
 
+private fun buildLiveToolsJson(): JSONArray {
+    fun strProp(desc: String) = JSONObject().put("type", "STRING").put("description", desc)
+    fun intProp(desc: String) = JSONObject().put("type", "INTEGER").put("description", desc)
+    fun boolProp(desc: String) = JSONObject().put("type", "BOOLEAN").put("description", desc)
+
+    return JSONArray().apply {
+        put(JSONObject()
+            .put("name", "call_contact")
+            .put("description", "Request a phone call to a contact name. App resolves number locally and asks user confirmation.")
+            .put("parameters", JSONObject()
+                .put("type", "OBJECT")
+                .put("properties", JSONObject().put("contact_name", strProp("Person name to call")))
+                .put("required", JSONArray().put("contact_name"))
+            )
+        )
+        put(JSONObject()
+            .put("name", "set_alarm")
+            .put("description", "Request setting an alarm for a specific hour (0-23) and minute (0-59).")
+            .put("parameters", JSONObject()
+                .put("type", "OBJECT")
+                .put("properties", JSONObject()
+                    .put("hour", intProp("Hour in 24h format 0-23"))
+                    .put("minute", intProp("Minute 0-59"))
+                )
+                .put("required", JSONArray().put("hour").put("minute"))
+            )
+        )
+        put(JSONObject()
+            .put("name", "toggle_torch")
+            .put("description", "Turn the phone flashlight/torch on or off.")
+            .put("parameters", JSONObject()
+                .put("type", "OBJECT")
+                .put("properties", JSONObject().put("turn_on", boolProp("true to turn on, false to turn off")))
+                .put("required", JSONArray().put("turn_on"))
+            )
+        )
+        put(JSONObject()
+            .put("name", "open_app")
+            .put("description", "Open an installed app by name like WhatsApp, YouTube, Maps, Camera, Settings.")
+            .put("parameters", JSONObject()
+                .put("type", "OBJECT")
+                .put("properties", JSONObject().put("app_name", strProp("Name of app to open")))
+                .put("required", JSONArray().put("app_name"))
+            )
+        )
+        put(JSONObject()
+            .put("name", "play_music")
+            .put("description", "Play a song or music on YouTube.")
+            .put("parameters", JSONObject()
+                .put("type", "OBJECT")
+                .put("properties", JSONObject().put("song_query", strProp("Song or artist name")))
+                .put("required", JSONArray().put("song_query"))
+            )
+        )
+        put(JSONObject()
+            .put("name", "send_whatsapp")
+            .put("description", "Prepare a WhatsApp message to a contact name. App resolves number locally and asks user confirmation.")
+            .put("parameters", JSONObject()
+                .put("type", "OBJECT")
+                .put("properties", JSONObject()
+                    .put("contact_name", strProp("Recipient name"))
+                    .put("message", strProp("Message text"))
+                )
+                .put("required", JSONArray().put("contact_name").put("message"))
+            )
+        )
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -173,6 +244,7 @@ fun AiraScreen() {
     var isListening by remember { mutableStateOf(false) }
     var isSpeaking by remember { mutableStateOf(false) }
     var isThinkingAi by remember { mutableStateOf(false) }
+    var liveVoiceActive by remember { mutableStateOf(false) }
     var handsFreeActive by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var micServiceStarted by remember { mutableStateOf(false) }
@@ -200,6 +272,7 @@ fun AiraScreen() {
     var showQuickActionsDialog by remember { mutableStateOf(false) }
     var showOnlineAiConsent by remember { mutableStateOf(false) }
     var pendingAiQuestion by remember { mutableStateOf("") }
+    var pendingStartLiveAfterConsent by remember { mutableStateOf(false) }
     var showMicConsent by remember { mutableStateOf(false) }
     var showFeedbackDialog by remember { mutableStateOf(false) }
     var showHistoryDialog by remember { mutableStateOf(false) }
@@ -238,6 +311,7 @@ fun AiraScreen() {
     val speechRecognizer = remember { SpeechRecognizer.createSpeechRecognizer(context) }
     var startListeningRef by remember { mutableStateOf<(() -> Unit)?>(null) }
     var processNextQueueRef by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var startLiveCallRef by remember { mutableStateOf<(() -> Unit)?>(null) }
     var activeLiveQuestion by remember { mutableStateOf("") }
     var activeLiveMood by remember { mutableStateOf(UserMood.CALM) }
 
@@ -273,9 +347,9 @@ fun AiraScreen() {
                             if (utteranceId == "aira_stream_chunk") return@post
                             isSpeaking = false
                             lastSpeechTimeMs = System.currentTimeMillis()
-                            if (handsFreeActive && !isMuted && !isCountingDown && !isListening && !isThinkingAi) {
+                            if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening && !isThinkingAi) {
                                 mainHandler.postDelayed({
-                                    if (handsFreeActive && !isMuted && !isCountingDown && !isListening && !isSpeaking && !isThinkingAi) {
+                                    if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening && !isSpeaking && !isThinkingAi) {
                                         startListeningRef?.invoke()
                                     }
                                 }, 450L)
@@ -370,7 +444,7 @@ fun AiraScreen() {
             delay(durationMs + 350L)
             isSpeaking = false
             lastSpeechTimeMs = System.currentTimeMillis()
-            if (handsFreeActive && !isMuted && !isCountingDown && !isListening) {
+            if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening) {
                 startListeningRef?.invoke()
             }
         }
@@ -413,6 +487,7 @@ fun AiraScreen() {
 
         val canTryDespinaTts = allowCloudTts &&
             realVoiceEnabled &&
+            !liveVoiceActive &&
             text.length <= 140 &&
             isNetworkAvailable(context) &&
             !UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = false)
@@ -618,9 +693,9 @@ fun AiraScreen() {
                 updateCompactSummary(activeLiveQuestion, display)
 
                 lastSpeechTimeMs = System.currentTimeMillis()
-                if (handsFreeActive && !isMuted && !isCountingDown && !isListening) {
+                if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening) {
                     mainHandler.postDelayed({
-                        if (handsFreeActive && !isMuted && !isCountingDown && !isListening && !isSpeaking && !isThinkingAi) {
+                        if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening && !isSpeaking && !isThinkingAi) {
                             startListeningRef?.invoke()
                         }
                     }, 450L)
@@ -674,8 +749,8 @@ fun AiraScreen() {
         }
     }
 
-    LaunchedEffect(handsFreeActive, isMuted, isSpeaking, isThinkingAi, pendingAction) {
-        while (handsFreeActive) {
+    LaunchedEffect(handsFreeActive, liveVoiceActive, isMuted, isSpeaking, isThinkingAi, pendingAction) {
+        while (handsFreeActive && !liveVoiceActive) {
             delay(1000L)
             if (!isMuted && !isSpeaking && !isThinkingAi && pendingAction == null) {
                 val silentMs = System.currentTimeMillis() - lastSpeechTimeMs
@@ -734,7 +809,11 @@ fun AiraScreen() {
             isMuted = false
             emptyListenRetries = 0
             lastSpeechTimeMs = System.currentTimeMillis()
-            startListeningRef?.invoke()
+            if (realVoiceEnabled && onlineAiConsentGiven && isNetworkAvailable(context)) {
+                startLiveCallRef?.invoke()
+            } else {
+                startListeningRef?.invoke()
+            }
         } else {
             speak("మైక్ అనుమతి లేకపోతే నేను వినలేను.")
         }
@@ -757,6 +836,7 @@ fun AiraScreen() {
 
     fun endConversation() {
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+        liveVoiceActive = false
         handsFreeActive = false
         isMuted = false
         emptyListenRetries = 0
@@ -938,6 +1018,221 @@ fun AiraScreen() {
         processNextQueueRef = { processNextQueuedCommand() }
     }
 
+    fun handleLiveToolCall(callId: String, name: String, args: JSONObject) {
+        when (name) {
+            "toggle_torch" -> {
+                val turnOn = args.optBoolean("turn_on", true)
+                toggleTorch(context, turnOn) { }
+                AiraSafety.logActivity(if (turnOn) "టార్చ్ ఆన్ చేశాను (Live)" else "టార్చ్ ఆఫ్ చేశాను (Live)")
+                liveManager.sendToolResponse(callId, name, JSONObject().put("status", "ok").put("torch_on", turnOn))
+            }
+            "open_app" -> {
+                val appName = args.optString("app_name", "").trim()
+                val blocked = listOf("phonepe", "gpay", "paytm", "bhim", "tez", "play store", "vending")
+                if (blocked.any { appName.lowercase().contains(it) }) {
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "blocked").put("reason", "Payment apps require manual tap"))
+                    return
+                }
+                openAppSafely(context, appName, safeModeEnabled) { }
+                liveManager.sendToolResponse(callId, name, JSONObject().put("status", "ok"))
+            }
+            "play_music" -> {
+                val query = args.optString("song_query", "").trim()
+                if (safeModeEnabled || query.isEmpty()) {
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "blocked"))
+                    return
+                }
+                val intent = Intent(Intent.ACTION_SEARCH).apply {
+                    setPackage("com.google.android.youtube")
+                    putExtra("query", query)
+                }
+                try {
+                    context.startActivity(intent)
+                    AiraSafety.logActivity("పాట పెట్టాను: $query")
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "ok"))
+                } catch (_: Exception) {
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "error"))
+                }
+            }
+            "set_alarm" -> {
+                val hr = args.optInt("hour", 7).coerceIn(0, 23)
+                val min = args.optInt("minute", 0).coerceIn(0, 59)
+                pendingAction = PendingAction.SetAlarm(hr, min)
+                pendingPrompt = "${hr}:${min.toString().padStart(2, '0')} కి అలారం పెట్టాలా? సరే అని చెప్పండి."
+                liveManager.sendToolResponse(callId, name, JSONObject().put("status", "awaiting_user_voice_confirmation"))
+            }
+            "call_contact" -> {
+                val target = args.optString("contact_name", "").trim()
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "permission_needed"))
+                    return
+                }
+                val matches = findContacts(context, target)
+                if (matches.size == 1) {
+                    val c = matches.first()
+                    val last4 = c.phone.filter { it.isDigit() }.takeLast(4)
+                    pendingAction = PendingAction.MakeCall(c)
+                    pendingPrompt = "${c.name} (చివరి 4 అంకెలు $last4) కి కాల్ చేయాలా? సరే అని చెప్పండి."
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "awaiting_user_voice_confirmation"))
+                } else if (matches.size > 1) {
+                    disambiguationCommand = ParsedCommand(AllowedCommand.CALL_CONTACT, contactName = target)
+                    disambiguationContacts = matches.take(4)
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "multiple_contacts_found_on_screen"))
+                } else {
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "contact_not_found"))
+                }
+            }
+            "send_whatsapp" -> {
+                val target = args.optString("contact_name", "").trim()
+                val msg = args.optString("message", "హాయ్").trim()
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "permission_needed"))
+                    return
+                }
+                val matches = findContacts(context, target)
+                if (matches.size == 1) {
+                    val c = matches.first()
+                    val last4 = c.phone.filter { it.isDigit() }.takeLast(4)
+                    pendingAction = PendingAction.SendWhatsApp(c, msg)
+                    pendingPrompt = "${c.name} ($last4) కి వాట్సాప్‌లో '$msg' పంపాలా? సరే అని చెప్పండి."
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "awaiting_user_voice_confirmation"))
+                } else if (matches.size > 1) {
+                    disambiguationCommand = ParsedCommand(AllowedCommand.SEND_WHATSAPP, contactName = target, message = msg)
+                    disambiguationContacts = matches.take(4)
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "multiple_contacts_found_on_screen"))
+                } else {
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "contact_not_found"))
+                }
+            }
+            else -> {
+                liveManager.sendToolResponse(callId, name, JSONObject().put("status", "rejected_untrusted_function"))
+            }
+        }
+    }
+
+    fun startLiveVoiceCall() {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            showMicConsent = true
+            return
+        }
+        if (!onlineAiConsentGiven) {
+            pendingStartLiveAfterConsent = true
+            showOnlineAiConsent = true
+            speak("సాధారణ ప్రశ్నలకు సమాధానం చెప్పడానికి ఒక్కసారి అనుమతి ఇవ్వండి అండీ.")
+            return
+        }
+        if (!isNetworkAvailable(context)) {
+            speak("ఇంటర్నెట్ లేదు అండీ. ఆఫ్‌లైన్ లో టార్చ్, కాల్, అలారం పని చేస్తాయి.", addToChat = true, allowCloudTts = false)
+            return
+        }
+        if (UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = true)) {
+            speak("ఫ్రీ కోటా పరిమితి దగ్గరలో ఉంది, కాసేపు సాధారణ వాయిస్ లో మాట్లాడుదాం.", addToChat = true, allowCloudTts = false)
+            handsFreeActive = true
+            startListeningRef?.invoke()
+            return
+        }
+
+        stopAllAudio()
+        try { speechRecognizer.stopListening() } catch (_: Exception) { }
+        isListening = false
+        liveVoiceActive = true
+        handsFreeActive = true
+        isThinkingAi = true
+        statusText = "డెస్పినా కనెక్ట్ అవుతోంది..."
+
+        liveManager.startLiveConversation(
+            voiceName = selectedVoiceName,
+            kidsMode = safeModeEnabled,
+            toolsDeclarations = buildLiveToolsJson(),
+            listener = object : GeminiLiveManager.LiveVoiceListener {
+                override fun onConnected() {
+                    isThinkingAi = false
+                    isListening = true
+                    statusText = "డెస్పినా వింటోంది... సహజంగా మాట్లాడండి"
+                    AiraSafety.logActivity("🎙️ Live Voice Call ($selectedVoiceName) ప్రారంభమైంది")
+                }
+
+                override fun onUserTranscript(text: String) {
+                    val clean = text.trim()
+                    if (clean.isEmpty()) return
+                    val lower = clean.lowercase(Locale.ROOT)
+                    chatMessages.add(ChatTurn(isUser = true, text = clean))
+                    if (chatMessages.size > 12) chatMessages.removeAt(0)
+
+                    if (lower == "ఆగు" || lower == "ఆపు" || lower == "stop" || lower == "bye") {
+                        endConversation()
+                        return
+                    }
+
+                    val isConfirm = listOf("సరే", "అవును", "చేయి", "yes", "ok", "sare").any { lower.contains(it) }
+                    val isCancel = listOf("వద్దు", "రద్దు", "కాదు", "cancel", "no", "vaddu").any { lower.contains(it) }
+                    if (pendingAction != null) {
+                        if (isConfirm && !isCountingDown) {
+                            isCountingDown = true
+                        } else if (isCancel) {
+                            isCountingDown = false
+                            pendingAction = null
+                            countdownSeconds = 0
+                        }
+                    }
+                }
+
+                override fun onAiTranscript(text: String) {
+                    val clean = text.trim()
+                    if (clean.isNotEmpty()) {
+                        statusText = clean
+                        val last = chatMessages.lastOrNull()
+                        if (last != null && !last.isUser) {
+                            chatMessages[chatMessages.lastIndex] = ChatTurn(isUser = false, text = last.text + " " + clean)
+                        } else {
+                            chatMessages.add(ChatTurn(isUser = false, text = clean))
+                            if (chatMessages.size > 12) chatMessages.removeAt(0)
+                        }
+                    }
+                }
+
+                override fun onAiSpeakingState(speaking: Boolean) {
+                    isSpeaking = speaking
+                    isListening = !speaking && liveVoiceActive
+                }
+
+                override fun onToolCall(callId: String, name: String, args: JSONObject) {
+                    handleLiveToolCall(callId, name, args)
+                }
+
+                override fun onTurnComplete() {
+                    isSpeaking = false
+                    isListening = liveVoiceActive
+                }
+
+                override fun onError(reason: String, isRateLimit: Boolean) {
+                    liveVoiceActive = false
+                    isThinkingAi = false
+                    isSpeaking = false
+                    isListening = false
+                    if (isRateLimit) {
+                        UsageQuotaManager.report429RateLimit()
+                        speak("ఫ్రీ కోటా నిండిపోయింది అండీ, కాసేపు Android వాయిస్ లో మాట్లాడుతాను.", addToChat = true, allowCloudTts = false)
+                    } else {
+                        statusText = "Live ఆగింది: $reason"
+                    }
+                }
+
+                override fun onClosed() {
+                    liveVoiceActive = false
+                    isSpeaking = false
+                    isListening = false
+                }
+            }
+        )
+    }
+
+    LaunchedEffect(Unit) {
+        startLiveCallRef = { startLiveVoiceCall() }
+    }
+
     fun handleCommand(rawText: String) {
         lastSpeechTimeMs = System.currentTimeMillis()
         emptyListenRetries = 0
@@ -990,7 +1285,6 @@ fun AiraScreen() {
         val detectedMood = AiraSafety.detectMood(rawText)
         currentMood = detectedMood
 
-        // Direct open-app check so "WhatsApp open cheyi" never goes to AI
         val hasOpenWord = listOf("open", "ఓపెన్", "తెరువు", "launch", "స్టార్ట్").any { lower.contains(it) }
         val knownAppKeywords = listOf(
             "whatsapp", "వాట్సాప్", "youtube", "యూట్యూబ్", "chrome", "క్రోమ్",
@@ -1078,7 +1372,7 @@ fun AiraScreen() {
     }
 
     fun startListening() {
-        if (isMuted) return
+        if (isMuted || liveVoiceActive) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) {
@@ -1118,10 +1412,10 @@ fun AiraScreen() {
                 isListening = false
                 voiceRmsLevel = 0f
                 emptyListenRetries++
-                val canRetry = handsFreeActive && !isMuted && !isSpeaking && !isThinkingAi && emptyListenRetries <= 2
+                val canRetry = handsFreeActive && !liveVoiceActive && !isMuted && !isSpeaking && !isThinkingAi && emptyListenRetries <= 2
                 if (canRetry) {
                     mainHandler.postDelayed({
-                        if (handsFreeActive && !isMuted && !isListening && !isSpeaking && !isThinkingAi) {
+                        if (handsFreeActive && !liveVoiceActive && !isMuted && !isListening && !isSpeaking && !isThinkingAi) {
                             startListeningRef?.invoke()
                         }
                     }, 1000L)
@@ -1135,9 +1429,6 @@ fun AiraScreen() {
                 voiceRmsLevel = 0f
                 emptyListenRetries = 0
                 sttDoneTimeMs = System.currentTimeMillis()
-                if (speechEndTimeMs > 0L) {
-                    Log.d("AiraLatency", "STT time: ${sttDoneTimeMs - speechEndTimeMs}ms")
-                }
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val best = matches?.firstOrNull().orEmpty()
                 if (best.isNotEmpty()) {
@@ -1160,6 +1451,7 @@ fun AiraScreen() {
     DisposableEffect(Unit) {
         val stopReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
+                liveVoiceActive = false
                 handsFreeActive = false
                 isMuted = false
                 emptyListenRetries = 0
@@ -1168,6 +1460,7 @@ fun AiraScreen() {
                 try { speechRecognizer.stopListening() } catch (_: Exception) { }
                 isListening = false
                 stopAllAudio()
+                liveManager.disconnect()
                 statusText = "నోటిఫికేషన్ ద్వారా ఆపబడింది."
             }
         }
@@ -1178,6 +1471,7 @@ fun AiraScreen() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         onDispose {
+            liveVoiceActive = false
             handsFreeActive = false
             try { context.unregisterReceiver(stopReceiver) } catch (_: Exception) { }
             if (micServiceStarted) {
@@ -1246,6 +1540,7 @@ fun AiraScreen() {
                                 when {
                                     isMuted -> Color(0xFFF59E0B)
                                     inFallback -> Color(0xFFF59E0B)
+                                    liveVoiceActive -> Color(0xFF16A34A)
                                     handsFreeActive -> Color(0xFF16A34A)
                                     safeModeEnabled -> Color(0xFF3B82F6)
                                     else -> Color(0xFFA8A29E)
@@ -1256,6 +1551,7 @@ fun AiraScreen() {
                     Text(
                         text = when {
                             isMuted -> "Muted"
+                            liveVoiceActive -> "$selectedVoiceName Live Call"
                             isListening -> "Mic ON"
                             inFallback -> "Soft Voice Backup"
                             handsFreeActive -> "Hands-Free"
@@ -1460,11 +1756,10 @@ fun AiraScreen() {
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         emptyListenRetries = 0
-                        if (isSpeaking) {
-                            handsFreeActive = true
-                            isMuted = false
-                            lastSpeechTimeMs = System.currentTimeMillis()
-                            startListening()
+                        if (liveVoiceActive) {
+                            liveManager.interruptPlayback()
+                        } else if (realVoiceEnabled && isNetworkAvailable(context)) {
+                            startLiveVoiceCall()
                         } else if (!handsFreeActive) {
                             handsFreeActive = true
                             isMuted = false
@@ -1599,7 +1894,7 @@ fun AiraScreen() {
                     .background(
                         when {
                             isMuted -> Color(0xFFFEE2E2)
-                            isListening || handsFreeActive -> Color(0xFFFFEDE3)
+                            isListening || handsFreeActive || liveVoiceActive -> Color(0xFFFFEDE3)
                             else -> Color.White
                         }
                     )
@@ -1607,7 +1902,7 @@ fun AiraScreen() {
                         width = 1.5.dp,
                         color = when {
                             isMuted -> Color(0xFFDC2626)
-                            isListening || handsFreeActive -> Color(0xFFE86A33)
+                            isListening || handsFreeActive || liveVoiceActive -> Color(0xFFE86A33)
                             else -> Color(0xFFE2DDD5)
                         },
                         shape = CircleShape
@@ -1615,7 +1910,9 @@ fun AiraScreen() {
                     .clickable {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         emptyListenRetries = 0
-                        if (!handsFreeActive) {
+                        if (liveVoiceActive) {
+                            endConversation()
+                        } else if (!handsFreeActive) {
                             handsFreeActive = true
                             isMuted = false
                             lastSpeechTimeMs = System.currentTimeMillis()
@@ -1635,7 +1932,7 @@ fun AiraScreen() {
             ) {
                 MicIcon(
                     muted = isMuted,
-                    tint = if (isMuted) Color(0xFFDC2626) else if (handsFreeActive) Color(0xFFE86A33) else Color(0xFF44403C),
+                    tint = if (isMuted) Color(0xFFDC2626) else if (handsFreeActive || liveVoiceActive) Color(0xFFE86A33) else Color(0xFF44403C),
                     modifier = Modifier.size(26.dp)
                 )
             }
@@ -1984,9 +2281,13 @@ fun AiraScreen() {
                     showOnlineAiConsent = false
                     onlineAiConsentGiven = true
                     prefs.edit().putBoolean("online_ai_consent", true).apply()
+                    val startLive = pendingStartLiveAfterConsent
+                    pendingStartLiveAfterConsent = false
                     val q = pendingAiQuestion
                     pendingAiQuestion = ""
-                    if (q.isNotEmpty()) {
+                    if (startLive) {
+                        startLiveVoiceCall()
+                    } else if (q.isNotEmpty()) {
                         runAiQuery(q, currentMood)
                     } else {
                         speak("సరే అండీ, ఇప్పుడు ఏదైనా అడగండి.")
@@ -1996,6 +2297,7 @@ fun AiraScreen() {
             dismissButton = {
                 TextButton(onClick = {
                     showOnlineAiConsent = false
+                    pendingStartLiveAfterConsent = false
                     pendingAiQuestion = ""
                 }) { Text("వద్దు") }
             }
