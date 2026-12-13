@@ -642,10 +642,18 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                         chatMessages.add(ChatTurn(isUser = false, text = finalDisplay))
                         if (chatMessages.size > 12) chatMessages.removeAt(0)
 
+                        val emotionEnum = when (parsedEmotion.emotion.lowercase()) {
+                            "happy" -> AiraEmotion.HAPPY
+                            "funny" -> AiraEmotion.FUNNY
+                            "thinking" -> AiraEmotion.THINKING
+                            "sad" -> AiraEmotion.SAD
+                            "surprised" -> AiraEmotion.SURPRISED
+                            else -> AiraEmotion.NEUTRAL
+                        }
                         val userSharedSad = detectedMood == UserMood.SAD || detectedMood == UserMood.LONELY
                         EmotionSoundPlayer.playEmotionThenReply(
                             context,
-                            parsedEmotion.emotion,
+                            emotionEnum,
                             false,
                             userSharedSad
                         ) {
