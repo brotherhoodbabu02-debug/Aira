@@ -209,13 +209,14 @@ private fun buildLiveToolsJson(): JSONArray {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val launchedFromWake = intent?.getBooleanExtra("from_wake_word", false) == true
         setContent {
             MaterialTheme(colorScheme = AiraLightColors) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = Color(0xFFFAF8F5)
                 ) {
-                    AiraScreen()
+                    AiraScreen(launchedFromWake = launchedFromWake)
                 }
             }
         }
@@ -223,7 +224,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun AiraScreen() {
+fun AiraScreen(launchedFromWake: Boolean = false) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -238,6 +239,9 @@ fun AiraScreen() {
     }
     var onlineAiConsentGiven by remember {
         mutableStateOf(prefs.getBoolean("online_ai_consent", false))
+    }
+    var alwaysListeningEnabled by remember {
+        mutableStateOf(prefs.getBoolean("always_listening_wake", false))
     }
 
     var statusText by remember { mutableStateOf("మాట్లాడటానికి గోళం నొక్కండి") }
@@ -372,6 +376,12 @@ fun AiraScreen() {
 
     LaunchedEffect(Unit) {
         LocalVoiceCache.warmOneMissingPhraseInBackground(context, selectedVoiceName)
+        if (alwaysListeningEnabled && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            try { WakeWordService.start(context) } catch (_: Exception) { }
+        }
+        if (launchedFromWake) {
+            mainHandler.postDelayed({ startLiveCallRef?.invoke() }, 450L)
+        }
     }
 
     fun stopAllAudio() {
@@ -807,6 +817,9 @@ fun AiraScreen() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
+            if (alwaysListeningEnabled) {
+                try { WakeWordService.start(context) } catch (_: Exception) { }
+            }
             handsFreeActive = true
             isMuted = false
             emptyListenRetries = 0
@@ -817,6 +830,8 @@ fun AiraScreen() {
                 startListeningRef?.invoke()
             }
         } else {
+            alwaysListeningEnabled = false
+            prefs.edit().putBoolean("always_listening_wake", false).apply()
             speak("మైక్ అనుమతి లేకపోతే నేను వినలేను.")
         }
     }
@@ -851,6 +866,9 @@ fun AiraScreen() {
         isListening = false
         stopAllAudio()
         liveManager.disconnect()
+        if (alwaysListeningEnabled) {
+            try { WakeWordService.resumeAfterLive(context) } catch (_: Exception) { }
+        }
         statusText = "సంభాషణ ఆపబడింది. మళ్ళీ ప్రారంభించడానికి గోళం నొక్కండి."
     }
 
@@ -1142,6 +1160,9 @@ fun AiraScreen() {
             return
         }
 
+        if (alwaysListeningEnabled) {
+            try { WakeWordService.pauseForLive(context) } catch (_: Exception) { }
+        }
         stopAllAudio()
         try { speechRecognizer.stopListening() } catch (_: Exception) { }
         isListening = false
@@ -1220,6 +1241,9 @@ fun AiraScreen() {
                     isThinkingAi = false
                     isSpeaking = false
                     isListening = false
+                    if (alwaysListeningEnabled) {
+                        try { WakeWordService.resumeAfterLive(context) } catch (_: Exception) { }
+                    }
                     if (isRateLimit) {
                         UsageQuotaManager.report429RateLimit()
                         speak("ఫ్రీ కోటా నిండిపోయింది అండీ, కాసేపు Android వాయిస్ లో మాట్లాడుతాను.", addToChat = true, allowCloudTts = false)
@@ -1232,6 +1256,9 @@ fun AiraScreen() {
                     liveVoiceActive = false
                     isSpeaking = false
                     isListening = false
+                    if (alwaysListeningEnabled) {
+                        try { WakeWordService.resumeAfterLive(context) } catch (_: Exception) { }
+                    }
                 }
             }
         )
@@ -1472,16 +1499,43 @@ fun AiraScreen() {
                 statusText = "నోటిఫికేషన్ ద్వారా ఆపబడింది."
             }
         }
+        val wakeDetectedReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (!liveVoiceActive) {
+                    startLiveCallRef?.invoke()
+                }
+            }
+        }
+        val wakeStoppedReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                alwaysListeningEnabled = false
+                prefs.edit().putBoolean("always_listening_wake", false).apply()
+            }
+        }
         ContextCompat.registerReceiver(
             context,
             stopReceiver,
             IntentFilter(HandsFreeMicService.ACTION_HANDSFREE_STOPPED),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+        ContextCompat.registerReceiver(
+            context,
+            wakeDetectedReceiver,
+            IntentFilter(WakeWordService.ACTION_WAKE_WORD_DETECTED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        ContextCompat.registerReceiver(
+            context,
+            wakeStoppedReceiver,
+            IntentFilter(WakeWordService.ACTION_WAKE_SERVICE_STOPPED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         onDispose {
             liveVoiceActive = false
             handsFreeActive = false
             try { context.unregisterReceiver(stopReceiver) } catch (_: Exception) { }
+            try { context.unregisterReceiver(wakeDetectedReceiver) } catch (_: Exception) { }
+            try { context.unregisterReceiver(wakeStoppedReceiver) } catch (_: Exception) { }
             if (micServiceStarted) {
                 try { HandsFreeMicService.stop(context) } catch (_: Exception) { }
             }
@@ -1549,6 +1603,7 @@ fun AiraScreen() {
                                     isMuted -> Color(0xFFF59E0B)
                                     inFallback -> Color(0xFFF59E0B)
                                     liveVoiceActive -> Color(0xFF16A34A)
+                                    alwaysListeningEnabled -> Color(0xFF16A34A)
                                     handsFreeActive -> Color(0xFF16A34A)
                                     safeModeEnabled -> Color(0xFF3B82F6)
                                     else -> Color(0xFFA8A29E)
@@ -1560,6 +1615,7 @@ fun AiraScreen() {
                         text = when {
                             isMuted -> "Muted"
                             liveVoiceActive -> "$selectedVoiceName Live Call"
+                            alwaysListeningEnabled -> "Hey Aira ON"
                             isListening -> "Mic ON"
                             inFallback -> "Soft Voice Backup"
                             handsFreeActive -> "Hands-Free"
@@ -2174,7 +2230,10 @@ fun AiraScreen() {
             onDismissRequest = { showSettingsDialog = false },
             title = { Text("⚙️ సెట్టింగ్స్") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2182,6 +2241,34 @@ fun AiraScreen() {
                     ) {
                         Text("🎙️ Live Real Voice (Despina)")
                         Switch(checked = realVoiceEnabled, onCheckedChange = { realVoiceEnabled = it })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("👂 \"హే ఐరా\" Always-Listening")
+                        Switch(
+                            checked = alwaysListeningEnabled,
+                            onCheckedChange = { enable ->
+                                if (enable) {
+                                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                                        showSettingsDialog = false
+                                        alwaysListeningEnabled = true
+                                        prefs.edit().putBoolean("always_listening_wake", true).apply()
+                                        showMicConsent = true
+                                    } else {
+                                        alwaysListeningEnabled = true
+                                        prefs.edit().putBoolean("always_listening_wake", true).apply()
+                                        try { WakeWordService.start(context) } catch (_: Exception) { }
+                                    }
+                                } else {
+                                    alwaysListeningEnabled = false
+                                    prefs.edit().putBoolean("always_listening_wake", false).apply()
+                                    try { WakeWordService.stop(context) } catch (_: Exception) { }
+                                }
+                            }
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
