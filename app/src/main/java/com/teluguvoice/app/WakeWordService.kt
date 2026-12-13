@@ -1,5 +1,6 @@
 package com.teluguvoice.app
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +9,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -18,6 +22,8 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 class WakeWordService : Service() {
 
@@ -58,8 +64,11 @@ class WakeWordService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var recognizer: SpeechRecognizer? = null
-    private var isActive = false
-    private var isPausedForLive = false
+    private var vadRecord: AudioRecord? = null
+    private var vadThread: Thread? = null
+    private val vadRunning = AtomicBoolean(false)
+    @Volatile private var isActive = false
+    @Volatile private var isPausedForLive = false
 
     private val wakePhrases = listOf(
         "aira", "hey aira", "ok aira", "hi aira", "ira",
@@ -78,6 +87,7 @@ class WakeWordService : Service() {
             ACTION_STOP -> {
                 isActive = false
                 isPausedForLive = false
+                stopSilentVad()
                 destroyRecognizer()
                 sendBroadcast(Intent(ACTION_WAKE_SERVICE_STOPPED).setPackage(packageName))
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -86,6 +96,7 @@ class WakeWordService : Service() {
             }
             ACTION_PAUSE -> {
                 isPausedForLive = true
+                stopSilentVad()
                 destroyRecognizer()
                 updateNotification("డెస్పినాతో మాట్లాడుతున్నారు...")
                 return START_STICKY
@@ -94,7 +105,7 @@ class WakeWordService : Service() {
                 if (isActive) {
                     isPausedForLive = false
                     updateNotification("\"హే ఐరా\" అని పిలవండి")
-                    handler.postDelayed({ startWakeListening() }, 700L)
+                    handler.postDelayed({ startSilentVad() }, 800L)
                 }
                 return START_STICKY
             }
@@ -107,10 +118,71 @@ class WakeWordService : Service() {
                 } else {
                     startForeground(NOTIF_ID, notif)
                 }
-                handler.postDelayed({ startWakeListening() }, 300L)
+                handler.postDelayed({ startSilentVad() }, 400L)
                 return START_STICKY
             }
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startSilentVad() {
+        if (!isActive || isPausedForLive) return
+        stopSilentVad()
+        destroyRecognizer()
+
+        vadRunning.set(true)
+        vadThread = Thread {
+            try {
+                val sampleRate = 16000
+                val minBuf = AudioRecord.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                val rec = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf.coerceAtLeast(4096)
+                )
+                if (rec.state != AudioRecord.STATE_INITIALIZED) return@Thread
+                vadRecord = rec
+                rec.startRecording()
+
+                val buf = ShortArray(1600)
+                var loudFrames = 0
+                while (vadRunning.get() && isActive && !isPausedForLive) {
+                    val n = rec.read(buf, 0, buf.size)
+                    if (n > 0) {
+                        var sum = 0L
+                        for (i in 0 until n) sum += abs(buf[i].toInt())
+                        val avg = sum / n
+                        if (avg > 1100) {
+                            loudFrames++
+                            if (loudFrames >= 2) {
+                                stopSilentVad()
+                                handler.post { startWakeListening() }
+                                break
+                            }
+                        } else {
+                            loudFrames = 0
+                        }
+                    }
+                }
+            } catch (_: Throwable) {}
+        }.apply { start() }
+    }
+
+    private fun stopSilentVad() {
+        vadRunning.set(false)
+        try { vadThread?.interrupt() } catch (_: Throwable) {}
+        vadThread = null
+        try {
+            vadRecord?.stop()
+            vadRecord?.release()
+        } catch (_: Throwable) {}
+        vadRecord = null
     }
 
     private fun createRecognizer(): SpeechRecognizer {
@@ -145,14 +217,13 @@ class WakeWordService : Service() {
                 override fun onResults(results: Bundle?) {
                     val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     if (!checkMatches(list) && isActive && !isPausedForLive) {
-                        handler.postDelayed({ startWakeListening() }, 400L)
+                        handler.postDelayed({ startSilentVad() }, 500L)
                     }
                 }
 
                 override fun onError(error: Int) {
                     if (isActive && !isPausedForLive) {
-                        val waitMs = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 1200L else 600L
-                        handler.postDelayed({ startWakeListening() }, waitMs)
+                        handler.postDelayed({ startSilentVad() }, 800L)
                     }
                 }
 
@@ -168,7 +239,7 @@ class WakeWordService : Service() {
             rec.startListening(recIntent)
         } catch (_: Throwable) {
             if (isActive && !isPausedForLive) {
-                handler.postDelayed({ startWakeListening() }, 1500L)
+                handler.postDelayed({ startSilentVad() }, 1500L)
             }
         }
     }
@@ -181,6 +252,7 @@ class WakeWordService : Service() {
         }
         if (hit) {
             isPausedForLive = true
+            stopSilentVad()
             destroyRecognizer()
             updateNotification("ఐరా మేల్కొంది — డెస్పినా వస్తోంది...")
             sendBroadcast(Intent(ACTION_WAKE_WORD_DETECTED).setPackage(packageName))
@@ -244,6 +316,7 @@ class WakeWordService : Service() {
     override fun onDestroy() {
         isActive = false
         handler.removeCallbacksAndMessages(null)
+        stopSilentVad()
         destroyRecognizer()
         super.onDestroy()
     }
