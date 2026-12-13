@@ -243,6 +243,12 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
     var alwaysListeningEnabled by remember {
         mutableStateOf(prefs.getBoolean("always_listening_wake", false))
     }
+    var emotionSoundsEnabled by remember {
+        mutableStateOf(EmotionSoundPlayer.isEnabled(context))
+    }
+    var emotionSoundsVolume by remember {
+        mutableFloatStateOf(EmotionSoundPlayer.getVolume(context))
+    }
 
     var statusText by remember { mutableStateOf("మాట్లాడటానికి గోళం నొక్కండి") }
     var isListening by remember { mutableStateOf(false) }
@@ -390,6 +396,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
         audioDoneJob?.cancel()
         audioDoneJob = null
         isSpeaking = false
+        EmotionSoundPlayer.stop()
         liveManager.stopPlayback()
         if (ttsReady) {
             try { tts.stop() } catch (_: Exception) { }
@@ -417,15 +424,6 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 tts.setPitch(1.10f)
             }
         }
-    }
-
-    fun playFillerSound() {
-        if (!ttsReady) return
-        val fillers = listOf("హమ్మ్...", "సరే...")
-        val chosen = fillers[(System.currentTimeMillis() % fillers.size).toInt()]
-        tts.setSpeechRate(0.98f)
-        tts.setPitch(1.10f)
-        tts.speak(chosen, TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
     }
 
     fun playPcmBytes(pcmBytes: ByteArray) {
@@ -562,7 +560,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
         isThinkingAi = true
         firstAudioLogged = false
         statusText = "ఆలోచిస్తున్నాను..."
-        playFillerSound()
+        EmotionSoundPlayer.playThinkingHmm(context)
 
         var firstSentenceSpoken = false
         var slowNotified = false
@@ -614,8 +612,8 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                     val totalToFirstAudio = if (speechEndTimeMs > 0L) System.currentTimeMillis() - speechEndTimeMs else firstTokMs
                     AiraSafety.logActivity("⚡ STT:${sttMs}ms - Token:${firstTokMs}ms - Reply:${totalToFirstAudio}ms")
 
-                    val trimmedReply = fullReply.trimStart()
-                    if (trimmedReply.startsWith("{") || trimmedReply.startsWith("```")) {
+                    val parsedEmotion = AiChatHelper.parseEmotionReply(fullReply)
+                    if (parsedEmotion.isActionJson) {
                         when (val parsed = VoiceRouter.parseAndValidateAiResponse(
                             rawAiText = fullReply,
                             fromDirectUserVoice = true,
@@ -633,26 +631,37 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                             }
                         }
                     } else {
-                        localConvContext.addTurn(safeUserQuestion, fullReply)
-                        updateCompactSummary(safeUserQuestion, fullReply)
+                        val cleanReply = parsedEmotion.reply
+                        localConvContext.addTurn(safeUserQuestion, cleanReply)
+                        updateCompactSummary(safeUserQuestion, cleanReply)
                         val extraBreak = if (aiChatCount % 8 == 0) {
                             " మనం చాలాసేపు మాట్లాడుకున్నాం, కాసేపు విశ్రాంతి తీసుకోండి."
                         } else ""
-                        val finalDisplay = fullReply + extraBreak
+                        val finalDisplay = cleanReply + extraBreak
                         statusText = finalDisplay
                         chatMessages.add(ChatTurn(isUser = false, text = finalDisplay))
                         if (chatMessages.size > 12) chatMessages.removeAt(0)
 
-                        if (ttsReady) {
-                            if (!firstSentenceSpoken) {
-                                applyMoodTts(detectedMood)
-                                isSpeaking = true
-                                val spokenText = if (quotaNotice != null) "$quotaNotice $finalDisplay" else finalDisplay
-                                tts.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
-                            } else if (extraBreak.isNotEmpty()) {
-                                tts.speak(extraBreak, TextToSpeech.QUEUE_ADD, null, "aira_utt")
-                            } else {
-                                tts.speak("", TextToSpeech.QUEUE_ADD, null, "aira_utt")
+                        val userSharedSad = detectedMood == UserMood.SAD || detectedMood == UserMood.LONELY
+                        EmotionSoundPlayer.playEmotionThenReply(
+                            context,
+                            parsedEmotion.emotion,
+                            false,
+                            userSharedSad
+                        ) {
+                            mainHandler.post {
+                                if (ttsReady) {
+                                    if (!firstSentenceSpoken) {
+                                        applyMoodTts(detectedMood)
+                                        isSpeaking = true
+                                        val spokenText = if (quotaNotice != null) "$quotaNotice $finalDisplay" else finalDisplay
+                                        tts.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
+                                    } else if (extraBreak.isNotEmpty()) {
+                                        tts.speak(extraBreak, TextToSpeech.QUEUE_ADD, null, "aira_utt")
+                                    } else {
+                                        tts.speak("", TextToSpeech.QUEUE_ADD, null, "aira_utt")
+                                    }
+                                }
                             }
                         }
                     }
@@ -865,6 +874,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
         try { speechRecognizer.cancel() } catch (_: Exception) { }
         isListening = false
         stopAllAudio()
+        EmotionSoundPlayer.stop()
         liveManager.disconnect()
         if (alwaysListeningEnabled) {
             try { WakeWordService.resumeAfterLive(context) } catch (_: Exception) { }
@@ -1287,6 +1297,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
             isCountingDown = false
             pendingAction = null
             countdownSeconds = 0
+            EmotionSoundPlayer.stop()
             speak("రద్దు చేశాను.", addToChat = true)
             if (commandQueue.isNotEmpty()) {
                 mainHandler.postDelayed({ processNextQueuedCommand() }, 1000L)
@@ -1296,11 +1307,13 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
 
         if (pendingAction != null && !isCountingDown) {
             if (isConfirmVoice) {
+                EmotionSoundPlayer.stop()
                 isCountingDown = true
                 return
             }
             if (isCancelVoice) {
                 pendingAction = null
+                EmotionSoundPlayer.stop()
                 speak("సరే, వద్దు.", addToChat = true)
                 if (commandQueue.isNotEmpty()) {
                     mainHandler.postDelayed({ processNextQueuedCommand() }, 1000L)
@@ -1329,6 +1342,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
         val matchedApp = knownAppKeywords.firstOrNull { lower.contains(it) }
         val hasSendWord = listOf("పంపు", "మెసేజ్", "send", "message", "msg", "కాల్", "call").any { lower.contains(it) }
         if (hasOpenWord && matchedApp != null && !hasSendWord) {
+            EmotionSoundPlayer.stop()
             openAppSafely(context, matchedApp, safeModeEnabled) { speak(it, addToChat = true) }
             return
         }
@@ -1337,6 +1351,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
             is VoiceCommand.CrisisSupport -> {
                 handsFreeActive = false
                 showCrisisCard = true
+                EmotionSoundPlayer.stop()
                 AiraSafety.logActivity("సహాయ కార్డ్ (Tele MANAS 14416) చూపించాను")
                 speak(
                     "మీరు ఇప్పుడు చాలా కష్టమైన సమయంలో ఉన్నారని నాకు అర్థం అవుతోంది. దయచేసి ఒంటరిగా ఉండకండి — క్రింద ఉన్న బటన్‌తో Tele MANAS లేదా మీ కుటుంబ సభ్యులతో మాట్లాడండి.",
@@ -1347,6 +1362,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 return
             }
             is VoiceCommand.HealthMoneyGuard -> {
+                EmotionSoundPlayer.stop()
                 speak(
                     "ఆరోగ్యం లేదా డబ్బు విషయాల్లో నేను సలహా ఇవ్వలేను. దయచేసి డాక్టర్ లేదా కుటుంబ సభ్యులను అడగండి.",
                     addToChat = true,
@@ -1355,6 +1371,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 return
             }
             is VoiceCommand.PlaySong -> {
+                EmotionSoundPlayer.stop()
                 if (safeModeEnabled) {
                     speak("కిడ్స్ సేఫ్ మోడ్ ఆన్ లో ఉంది కాబట్టి పాటలు ఆన్ చేయలేను.", addToChat = true)
                 } else {
@@ -1373,6 +1390,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 return
             }
             is VoiceCommand.OpenApp -> {
+                EmotionSoundPlayer.stop()
                 openAppSafely(context, localGuard.appQuery, safeModeEnabled) { speak(it, addToChat = true) }
                 return
             }
@@ -1382,12 +1400,14 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
         val online = isNetworkAvailable(context)
         when (val route = VoiceRouter.routeUserSpeech(rawText, isOnline = online, context = localConvContext)) {
             is RouteResult.LocalCommands -> {
+                EmotionSoundPlayer.stop()
                 commandQueue.clear()
                 commandQueue.addAll(route.commands)
                 processNextQueuedCommand()
             }
 
             is RouteResult.OfflineChatUnavailable -> {
+                EmotionSoundPlayer.stop()
                 speak(route.politeTeluguReply, addToChat = true, mood = detectedMood, allowCloudTts = false)
             }
 
@@ -1442,10 +1462,14 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 voiceRmsLevel = 0f
                 speechEndTimeMs = System.currentTimeMillis()
                 Log.d("AiraLatency", "End of speech detected")
+                if (!liveVoiceActive && pendingAction == null) {
+                    EmotionSoundPlayer.playThinkingHmm(context)
+                }
             }
             override fun onError(error: Int) {
                 isListening = false
                 voiceRmsLevel = 0f
+                EmotionSoundPlayer.stop()
                 emptyListenRetries++
                 val canRetry = handsFreeActive && !liveVoiceActive && !isMuted && !isSpeaking && !isThinkingAi && emptyListenRetries <= 2
                 if (canRetry) {
@@ -1469,6 +1493,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 if (best.isNotEmpty()) {
                     handleCommand(best)
                 } else {
+                    EmotionSoundPlayer.stop()
                     handsFreeActive = false
                     statusText = "మాట్లాడటానికి గోళం నొక్కండి"
                 }
@@ -2275,6 +2300,37 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Text("🎭 Emotion Sounds (నవ్వు, హ్మ్మ్)")
+                        Switch(
+                            checked = emotionSoundsEnabled,
+                            onCheckedChange = { enabled ->
+                                emotionSoundsEnabled = enabled
+                                EmotionSoundPlayer.setEnabled(context, enabled)
+                            }
+                        )
+                    }
+                    if (emotionSoundsEnabled) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "🔊 Emotion Volume: ${(emotionSoundsVolume * 100).toInt()}%",
+                                fontSize = 12.sp,
+                                color = Color(0xFF78716C)
+                            )
+                            Slider(
+                                value = emotionSoundsVolume,
+                                onValueChange = { vol ->
+                                    emotionSoundsVolume = vol
+                                    EmotionSoundPlayer.setVolume(context, vol)
+                                },
+                                valueRange = 0f..1f
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text("💬 తెలుగు Subtitles")
                         Switch(checked = subtitlesEnabled, onCheckedChange = { subtitlesEnabled = it })
                     }
@@ -2813,7 +2869,7 @@ private fun getBestLocationLink(context: Context): String {
         val net = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
         val best = gps ?: net
         if (best != null) {
-            "https:" + "//" + "[maps.google.com/?q=](https://maps.google.com/?q=)" + best.latitude + "," + best.longitude
+            "https:" + "//" + "maps.google.com/?q=" + best.latitude + "," + best.longitude
         } else {
             "లొకేషన్ అందుబాటులో లేదు"
         }
