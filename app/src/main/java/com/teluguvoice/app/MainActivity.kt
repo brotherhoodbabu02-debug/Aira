@@ -20,6 +20,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.ContactsContract
+import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -389,7 +390,6 @@ fun AiraScreen() {
             if (chatMessages.size > 12) chatMessages.removeAt(0)
         }
 
-        // 1. Reuse locally cached Despina audio first (0ms, works offline too)
         if (realAudioBase64.isEmpty()) {
             val cachedBytes = LocalVoiceCache.getCachedPcmBytes(context, text)
             if (cachedBytes != null) {
@@ -400,7 +400,6 @@ fun AiraScreen() {
             }
         }
 
-        // 2. Direct base64 audio provided
         if (realAudioBase64.isNotEmpty()) {
             try {
                 val pcmBytes = Base64.decode(realAudioBase64, Base64.DEFAULT)
@@ -412,7 +411,6 @@ fun AiraScreen() {
             } catch (_: Exception) { }
         }
 
-        // 3. For phone commands & short replies, fetch Despina voice & cache locally if quota allows
         val canTryDespinaTts = allowCloudTts &&
             realVoiceEnabled &&
             text.length <= 140 &&
@@ -447,7 +445,6 @@ fun AiraScreen() {
             return
         }
 
-        // 4. Offline or quota-limit fallback: Android TTS
         if (ttsReady) {
             applyMoodTts(mood)
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
@@ -992,6 +989,20 @@ fun AiraScreen() {
 
         val detectedMood = AiraSafety.detectMood(rawText)
         currentMood = detectedMood
+
+        // Direct open-app check so "WhatsApp open cheyi" never goes to AI
+        val hasOpenWord = listOf("open", "ఓపెన్", "తెరువు", "launch", "స్టార్ట్").any { lower.contains(it) }
+        val knownAppKeywords = listOf(
+            "whatsapp", "వాట్సాప్", "youtube", "యూట్యూబ్", "chrome", "క్రోమ్",
+            "camera", "కెమెరా", "maps", "మ్యాప్స్", "settings", "సెట్టింగ్స్",
+            "instagram", "facebook", "telegram", "phonepe", "gpay", "paytm"
+        )
+        val matchedApp = knownAppKeywords.firstOrNull { lower.contains(it) }
+        val hasSendWord = listOf("పంపు", "మెసేజ్", "send", "message", "msg", "కాల్", "call").any { lower.contains(it) }
+        if (hasOpenWord && matchedApp != null && !hasSendWord) {
+            openAppSafely(context, matchedApp, safeModeEnabled) { speak(it, addToChat = true) }
+            return
+        }
 
         when (val localGuard = CommandHelper.parse(rawText)) {
             is VoiceCommand.CrisisSupport -> {
@@ -2431,7 +2442,58 @@ private fun openAppSafely(
         speak("కిడ్స్ సేఫ్ మోడ్ లో పేమెంట్ యాప్స్ లేదా ప్లే స్టోర్ ఓపెన్ చేయలేను.")
         return
     }
+
+    if (q.contains("setting")) {
+        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+        AiraSafety.logActivity("సెట్టింగ్స్ ఓపెన్ చేశాను")
+        speak("సెట్టింగ్స్ ఓపెన్ చేస్తున్నాను.")
+        return
+    }
+    if (q.contains("camera")) {
+        context.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
+        AiraSafety.logActivity("కెమెరా ఓపెన్ చేశాను")
+        speak("కెమెరా ఓపెన్ చేస్తున్నాను.")
+        return
+    }
+
+    val knownPkgs = mapOf(
+        "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
+        "youtube" to listOf("com.google.android.youtube"),
+        "chrome" to listOf("com.android.chrome"),
+        "maps" to listOf("com.google.android.apps.maps"),
+        "instagram" to listOf("com.instagram.android"),
+        "facebook" to listOf("com.facebook.katana"),
+        "telegram" to listOf("org.telegram.messenger"),
+        "phonepe" to listOf("com.phonepe.app"),
+        "gpay" to listOf("com.google.android.apps.nbu.paisa.user"),
+        "paytm" to listOf("net.one97.paytm")
+    )
+
     val pm = context.packageManager
+    for ((key, pkgs) in knownPkgs) {
+        if (q.contains(key)) {
+            for (pkg in pkgs) {
+                val direct = pm.getLaunchIntentForPackage(pkg)
+                if (direct != null) {
+                    context.startActivity(direct)
+                    AiraSafety.logActivity("$key ఓపెన్ చేశాను")
+                    speak("$key ఓపెన్ చేస్తున్నాను.")
+                    return
+                }
+                try {
+                    val fallbackIntent = Intent(Intent.ACTION_MAIN).apply {
+                        addCategory(Intent.CATEGORY_LAUNCHER)
+                        setPackage(pkg)
+                    }
+                    context.startActivity(fallbackIntent)
+                    AiraSafety.logActivity("$key ఓపెన్ చేశాను")
+                    speak("$key ఓపెన్ చేస్తున్నాను.")
+                    return
+                } catch (_: Exception) { }
+            }
+        }
+    }
+
     val intent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
     val apps = pm.queryIntentActivities(intent, 0)
     val match = apps.firstOrNull {
