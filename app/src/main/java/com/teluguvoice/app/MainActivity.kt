@@ -295,6 +295,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
     }
 
     val chatMessages = remember { mutableStateListOf<ChatTurn>() }
+    val lastReplyOpenings = remember { mutableStateListOf<String>() }
     val localConvContext = remember { LocalConversationContext() }
     val commandQueue = remember { mutableStateListOf<ParsedCommand>() }
     var shortConvSummary by remember { mutableStateOf("") }
@@ -388,6 +389,30 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
         if (launchedFromWake) {
             mainHandler.postDelayed({ startLiveCallRef?.invoke() }, 450L)
         }
+    }
+
+    fun recordReplyOpening(replyText: String) {
+        val clean = replyText.trim()
+        if (clean.isEmpty()) return
+        val words = clean.split(Regex("\\s+")).take(3).joinToString(" ").take(28).trim()
+        if (words.isEmpty()) return
+        lastReplyOpenings.removeAll { it.equals(words, ignoreCase = true) }
+        lastReplyOpenings.add(words)
+        while (lastReplyOpenings.size > 5) {
+            lastReplyOpenings.removeAt(0)
+        }
+    }
+
+    fun isFactualOrCommandQuestion(q: String): Boolean {
+        val lower = q.lowercase(Locale.ROOT)
+        val keywords = listOf(
+            "time", "date", "weather", "news", "temperature", "rain",
+            "టైం", "తేదీ", "వాతావరణం", "వార్తలు", "వర్షం",
+            "call", "alarm", "torch", "whatsapp", "sms", "open",
+            "కాల్", "అలారం", "టార్చ్", "వాట్సాప్", "ఓపెన్",
+            "who is", "what is", "how many", "ఎవరు", "ఎంత"
+        )
+        return keywords.any { lower.contains(it) }
     }
 
     fun stopAllAudio() {
@@ -574,11 +599,14 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
         }
 
         val compactPayload = buildCompactQuestion(safeUserQuestion)
+        val isFactual = isFactualOrCommandQuestion(safeUserQuestion)
         scope.launch {
             AiChatHelper.askGeminiStream(
                 question = compactPayload,
                 mood = detectedMood.name,
                 voiceName = selectedVoiceName,
+                avoidOpenings = lastReplyOpenings.toList(),
+                isFactualOrCommand = isFactual,
                 onFirstToken = { firstTokMs ->
                     slowFallbackJob.cancel()
                     val sttMs = if (speechEndTimeMs > 0L) (sttDoneTimeMs - speechEndTimeMs).coerceAtLeast(0L) else 0L
@@ -625,6 +653,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                                 processNextQueueRef?.invoke()
                             }
                             is AiParsedResult.ChatReply -> {
+                                recordReplyOpening(parsed.replyText)
                                 localConvContext.addTurn(safeUserQuestion, parsed.replyText)
                                 updateCompactSummary(safeUserQuestion, parsed.replyText)
                                 speak(parsed.replyText, addToChat = true, mood = detectedMood, allowCloudTts = false)
@@ -632,6 +661,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                         }
                     } else {
                         val cleanReply = parsedEmotion.reply
+                        recordReplyOpening(cleanReply)
                         localConvContext.addTurn(safeUserQuestion, cleanReply)
                         updateCompactSummary(safeUserQuestion, cleanReply)
                         val extraBreak = if (aiChatCount % 8 == 0) {
@@ -715,6 +745,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 isSpeaking = false
                 aiChatCount++
                 val display = if (fullText.isNotEmpty()) fullText else "సరే అండీ."
+                recordReplyOpening(display)
                 statusText = display
                 chatMessages.add(ChatTurn(isUser = false, text = display))
                 if (chatMessages.size > 12) chatMessages.removeAt(0)
@@ -1297,6 +1328,10 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                     mainHandler.post {
                         isSpeaking = false
                         isListening = liveVoiceActive
+                        val lastAi = chatMessages.lastOrNull { !it.isUser }?.text
+                        if (!lastAi.isNullOrEmpty()) {
+                            recordReplyOpening(lastAi)
+                        }
                     }
                 }
 
@@ -2942,7 +2977,7 @@ private fun getBestLocationLink(context: Context): String {
         val net = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
         val best = gps ?: net
         if (best != null) {
-            "https:" + "//" + "maps.google.com/?q=" + best.latitude + "," + best.longitude
+            "https:" + "//" + "[maps.google.com/?q=](https://maps.google.com/?q=)" + best.latitude + "," + best.longitude
         } else {
             "లొకేషన్ అందుబాటులో లేదు"
         }
