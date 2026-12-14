@@ -1,3 +1,4 @@
+
 package com.teluguvoice.app
 
 import android.os.Handler
@@ -11,24 +12,19 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 sealed class AiResult {
-    data class Success(
-        val text: String,
-        val audioBase64: String = "",
-        val emotion: String = "neutral"
-    ) : AiResult()
+    data class Success(val text: String, val audioBase64: String = "") : AiResult()
     data class Error(val message: String, val isRateLimit: Boolean = false) : AiResult()
 }
 
 data class EmotionParsedReply(
     val emotion: String,
-    val reply: String,
-    val isActionJson: Boolean = false
+    val reply: String
 )
 
 data class LiveTokenResult(
     val ok: Boolean,
     val token: String = "",
-    val model: String = "models/gemini-3.8-live",
+    val model: String = "models/gemini-4-live",
     val voiceName: String = "Despina",
     val isRateLimit: Boolean = false,
     val error: String = ""
@@ -38,46 +34,23 @@ object AiChatHelper {
     private const val WORKER_URL = "https:" + "//" + "telugu-voice-ai.brotherhoodbabu02.workers.dev"
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    fun parseEmotionReply(rawText: String): EmotionParsedReply {
-        var cleaned = rawText.trim()
-        if (cleaned.startsWith("```")) {
-            cleaned = cleaned.removePrefix("```json")
-                .removePrefix("```JSON")
-                .removePrefix("```")
-                .removeSuffix("```")
-                .trim()
-        }
+    fun parseEmotionReply(raw: String): EmotionParsedReply {
+        val cleaned = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```")
+            .removeSuffix("```")
+            .trim()
         if (cleaned.startsWith("{")) {
             try {
                 val obj = JSONObject(cleaned)
-                if (obj.has("actions") || obj.has("command")) {
-                    return EmotionParsedReply(
-                        emotion = "neutral",
-                        reply = cleaned,
-                        isActionJson = true
-                    )
+                val em = obj.optString("emotion", "neutral").trim().lowercase()
+                val rep = obj.optString("reply", "").trim()
+                if (rep.isNotEmpty()) {
+                    return EmotionParsedReply(emotion = em, reply = rep)
                 }
-                val emotion = obj.optString("emotion", "neutral").trim().lowercase()
-                val reply = obj.optString("reply", "").trim()
-                if (reply.isNotEmpty()) {
-                    val validEmotion = when (emotion) {
-                        "happy", "funny", "thinking", "sad", "surprised", "neutral" -> emotion
-                        else -> "neutral"
-                    }
-                    return EmotionParsedReply(
-                        emotion = validEmotion,
-                        reply = reply,
-                        isActionJson = false
-                    )
-                }
-            } catch (_: Exception) {
-            }
+            } catch (_: Exception) { }
         }
-        return EmotionParsedReply(
-            emotion = "neutral",
-            reply = rawText.trim(),
-            isActionJson = false
-        )
+        return EmotionParsedReply(emotion = "neutral", reply = raw.trim())
     }
 
     fun askGeminiStream(
@@ -86,6 +59,10 @@ object AiChatHelper {
         voiceName: String = UsageQuotaManager.DEFAULT_VOICE_NAME,
         avoidOpenings: List<String> = emptyList(),
         isFactualOrCommand: Boolean = false,
+        timeOfDay: String = "",
+        conversationMinutes: Int = 0,
+        turnCount: Int = 0,
+        memoryContext: String = "",
         onFirstToken: (Long) -> Unit,
         onSentence: (String) -> Unit,
         onComplete: (String, Long) -> Unit,
@@ -113,11 +90,15 @@ object AiChatHelper {
                         put("question", question.take(500))
                         put("mood", mood)
                         put("voiceName", voiceName)
-                        put("stream", true)
                         put("isFactualOrCommand", isFactualOrCommand)
                         if (avoidOpenings.isNotEmpty()) {
-                            put("avoidOpenings", JSONArray(avoidOpenings))
+                            put("avoidOpenings", JSONArray(avoidOpenings.takeLast(5)))
                         }
+                        if (timeOfDay.isNotEmpty()) put("timeOfDay", timeOfDay)
+                        put("conversationMinutes", conversationMinutes)
+                        put("turnCount", turnCount)
+                        if (memoryContext.isNotEmpty()) put("memoryContext", memoryContext.take(320))
+                        put("stream", true)
                     }
 
                     OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -222,7 +203,11 @@ object AiChatHelper {
         wantVoice: Boolean = false,
         voiceName: String = UsageQuotaManager.DEFAULT_VOICE_NAME,
         avoidOpenings: List<String> = emptyList(),
-        isFactualOrCommand: Boolean = false
+        isFactualOrCommand: Boolean = false,
+        timeOfDay: String = "",
+        conversationMinutes: Int = 0,
+        turnCount: Int = 0,
+        memoryContext: String = ""
     ): AiResult {
         var conn: HttpURLConnection? = null
         return try {
@@ -240,11 +225,15 @@ object AiChatHelper {
                 put("mood", mood)
                 put("wantVoice", wantVoice)
                 put("voiceName", voiceName)
-                put("stream", false)
                 put("isFactualOrCommand", isFactualOrCommand)
                 if (avoidOpenings.isNotEmpty()) {
-                    put("avoidOpenings", JSONArray(avoidOpenings))
+                    put("avoidOpenings", JSONArray(avoidOpenings.takeLast(5)))
                 }
+                if (timeOfDay.isNotEmpty()) put("timeOfDay", timeOfDay)
+                put("conversationMinutes", conversationMinutes)
+                put("turnCount", turnCount)
+                if (memoryContext.isNotEmpty()) put("memoryContext", memoryContext.take(320))
+                put("stream", false)
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -264,9 +253,7 @@ object AiChatHelper {
             }
 
             val json = JSONObject(body)
-            val rawReply = json.optString("reply", "")
-            val parsed = parseEmotionReply(rawReply)
-            val emotion = json.optString("emotion", parsed.emotion).ifEmpty { parsed.emotion }
+            val reply = json.optString("reply", "")
             val audio = json.optString("audioBase64", "")
             val ttsStatus = json.optInt("ttsStatus", 200)
             if (ttsStatus == 429) {
@@ -274,7 +261,7 @@ object AiChatHelper {
             } else {
                 UsageQuotaManager.reportSuccess()
             }
-            AiResult.Success(text = parsed.reply, audioBase64 = audio, emotion = emotion)
+            AiResult.Success(text = reply, audioBase64 = audio)
         } catch (e: Exception) {
             AiResult.Error(e.message ?: "Network error")
         } finally {
@@ -339,7 +326,11 @@ object AiChatHelper {
     fun fetchLiveToken(
         voiceName: String = UsageQuotaManager.DEFAULT_VOICE_NAME,
         mood: String = "CALM",
-        avoidOpenings: List<String> = emptyList()
+        avoidOpenings: List<String> = emptyList(),
+        timeOfDay: String = "",
+        conversationMinutes: Int = 0,
+        turnCount: Int = 0,
+        memoryContext: String = ""
     ): LiveTokenResult {
         var conn: HttpURLConnection? = null
         return try {
@@ -357,8 +348,12 @@ object AiChatHelper {
                 put("voiceName", voiceName)
                 put("mood", mood)
                 if (avoidOpenings.isNotEmpty()) {
-                    put("avoidOpenings", JSONArray(avoidOpenings))
+                    put("avoidOpenings", JSONArray(avoidOpenings.takeLast(5)))
                 }
+                if (timeOfDay.isNotEmpty()) put("timeOfDay", timeOfDay)
+                put("conversationMinutes", conversationMinutes)
+                put("turnCount", turnCount)
+                if (memoryContext.isNotEmpty()) put("memoryContext", memoryContext.take(320))
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -385,7 +380,7 @@ object AiChatHelper {
                 LiveTokenResult(
                     ok = true,
                     token = token,
-                    model = json.optString("model", "models/gemini-3.8-live"),
+                    model = json.optString("model", "models/gemini-4-live"),
                     voiceName = json.optString("voiceName", voiceName)
                 )
             }
