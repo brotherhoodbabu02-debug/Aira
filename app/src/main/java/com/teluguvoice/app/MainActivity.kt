@@ -820,6 +820,12 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                     AiraSafety.logActivity("కిడ్స్ సేఫ్ మోడ్ ఆఫ్ చేశాను")
                     speak("కిడ్స్ సేఫ్ మోడ్ ఆఫ్ చేశాను.", addToChat = true)
                 } else {
+                    if (act is PendingAction.MakeCall || act is PendingAction.CallEmergency112 || act is PendingAction.CallCyberCrime1930) {
+                        if (liveVoiceActive) {
+                            liveVoiceActive = false
+                            liveManager.disconnect()
+                        }
+                    }
                     executePendingAction(context, act) { msg, add -> speak(msg, add) }
                 }
                 if (commandQueue.isNotEmpty()) {
@@ -1085,7 +1091,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 val intent = Intent(Intent.ACTION_SEARCH).apply {
                     setPackage("com.google.android.youtube")
                     putExtra("query", query)
-                }
+                }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 try {
                     context.startActivity(intent)
                     AiraSafety.logActivity("పాట పెట్టాను: $query")
@@ -1097,29 +1103,45 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
             "set_alarm" -> {
                 val hr = args.optInt("hour", 7).coerceIn(0, 23)
                 val min = args.optInt("minute", 0).coerceIn(0, 59)
-                pendingAction = PendingAction.SetAlarm(hr, min)
-                pendingPrompt = "${hr}:${min.toString().padStart(2, '0')} కి అలారం పెట్టాలా? సరే అని చెప్పండి."
+                mainHandler.post {
+                    pendingAction = PendingAction.SetAlarm(hr, min)
+                    pendingPrompt = "${hr}:${min.toString().padStart(2, '0')} కి అలారం పెట్టాలా? సరే అని చెప్పండి."
+                }
                 liveManager.sendToolResponse(callId, name, JSONObject().put("status", "awaiting_user_voice_confirmation"))
             }
             "call_contact" -> {
                 val target = args.optString("contact_name", "").trim()
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    mainHandler.post { contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS) }
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "permission_needed"))
                     return
+                }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
+                    mainHandler.post { callPermissionLauncher.launch(Manifest.permission.CALL_PHONE) }
                 }
                 val matches = findContacts(context, target)
                 if (matches.size == 1) {
                     val c = matches.first()
                     val last4 = c.phone.filter { it.isDigit() }.takeLast(4)
-                    pendingAction = PendingAction.MakeCall(c)
-                    pendingPrompt = "${c.name} (చివరి 4 అంకెలు $last4) కి కాల్ చేయాలా? సరే అని చెప్పండి."
-                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "awaiting_user_voice_confirmation"))
+                    mainHandler.post {
+                        pendingAction = PendingAction.MakeCall(c)
+                        pendingPrompt = "${c.name} (చివరి 4 అంకెలు $last4) కి కాల్ చేయాలా? సరే అని చెప్పండి."
+                    }
+                    liveManager.sendToolResponse(
+                        callId,
+                        name,
+                        JSONObject()
+                            .put("status", "awaiting_user_voice_confirmation")
+                            .put("contact_name", c.name)
+                            .put("instruction", "Ask user to confirm with Sare or tap Sare button. Do NOT say call is already placed.")
+                    )
                 } else if (matches.size > 1) {
-                    disambiguationCommand = null
-                    disambiguationLiveType = AllowedCommand.CALL_CONTACT
-                    disambiguationLiveMsg = ""
-                    disambiguationContacts = matches.take(4)
+                    mainHandler.post {
+                        disambiguationCommand = null
+                        disambiguationLiveType = AllowedCommand.CALL_CONTACT
+                        disambiguationLiveMsg = ""
+                        disambiguationContacts = matches.take(4)
+                    }
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "multiple_contacts_found_on_screen"))
                 } else {
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "contact_not_found"))
@@ -1129,7 +1151,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 val target = args.optString("contact_name", "").trim()
                 val msg = args.optString("message", "హాయ్").trim()
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
-                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    mainHandler.post { contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS) }
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "permission_needed"))
                     return
                 }
@@ -1137,14 +1159,25 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 if (matches.size == 1) {
                     val c = matches.first()
                     val last4 = c.phone.filter { it.isDigit() }.takeLast(4)
-                    pendingAction = PendingAction.SendWhatsApp(c, msg)
-                    pendingPrompt = "${c.name} ($last4) కి వాట్సాప్‌లో '$msg' పంపాలా? సరే అని చెప్పండి."
-                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "awaiting_user_voice_confirmation"))
+                    mainHandler.post {
+                        pendingAction = PendingAction.SendWhatsApp(c, msg)
+                        pendingPrompt = "${c.name} ($last4) కి వాట్సాప్‌లో '$msg' పంపాలా? సరే అని చెప్పండి."
+                    }
+                    liveManager.sendToolResponse(
+                        callId,
+                        name,
+                        JSONObject()
+                            .put("status", "awaiting_user_voice_confirmation")
+                            .put("contact_name", c.name)
+                            .put("instruction", "Ask user to confirm with Sare before sending.")
+                    )
                 } else if (matches.size > 1) {
-                    disambiguationCommand = null
-                    disambiguationLiveType = AllowedCommand.SEND_WHATSAPP
-                    disambiguationLiveMsg = msg
-                    disambiguationContacts = matches.take(4)
+                    mainHandler.post {
+                        disambiguationCommand = null
+                        disambiguationLiveType = AllowedCommand.SEND_WHATSAPP
+                        disambiguationLiveMsg = msg
+                        disambiguationContacts = matches.take(4)
+                    }
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "multiple_contacts_found_on_screen"))
                 } else {
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "contact_not_found"))
@@ -1195,33 +1228,40 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
             toolsDeclarations = buildLiveToolsJson(),
             listener = object : GeminiLiveManager.LiveVoiceListener {
                 override fun onConnected() {
-                    isThinkingAi = false
-                    isListening = true
-                    statusText = "డెస్పినా వింటోంది... సహజంగా మాట్లాడండి"
-                    AiraSafety.logActivity("🎙️ Live Voice Call ($selectedVoiceName) ప్రారంభమైంది")
+                    mainHandler.post {
+                        isThinkingAi = false
+                        isListening = true
+                        statusText = "డెస్పినా వింటోంది... సహజంగా మాట్లాడండి"
+                        AiraSafety.logActivity("🎙️ Live Voice Call ($selectedVoiceName) ప్రారంభమైంది")
+                    }
                 }
 
                 override fun onUserTranscript(text: String) {
                     val clean = text.trim()
                     if (clean.isEmpty()) return
                     val lower = clean.lowercase(Locale.ROOT)
-                    chatMessages.add(ChatTurn(isUser = true, text = clean))
-                    if (chatMessages.size > 12) chatMessages.removeAt(0)
+                    mainHandler.post {
+                        chatMessages.add(ChatTurn(isUser = true, text = clean))
+                        if (chatMessages.size > 12) chatMessages.removeAt(0)
 
-                    if (lower == "ఆగు" || lower == "ఆపు" || lower == "stop" || lower == "bye") {
-                        endConversation()
-                        return
-                    }
+                        if (lower == "ఆగు" || lower == "ఆపు" || lower == "stop" || lower == "bye") {
+                            endConversation()
+                            return@post
+                        }
 
-                    val isConfirm = listOf("సరే", "అవును", "చేయి", "yes", "ok", "sare").any { lower.contains(it) }
-                    val isCancel = listOf("వద్దు", "రద్దు", "కాదు", "cancel", "no", "vaddu").any { lower.contains(it) }
-                    if (pendingAction != null) {
-                        if (isConfirm && !isCountingDown) {
-                            isCountingDown = true
-                        } else if (isCancel) {
-                            isCountingDown = false
-                            pendingAction = null
-                            countdownSeconds = 0
+                        val isConfirm = listOf(
+                            "సరే", "అవును", "చేయి", "చెయ్యి", "కనెక్ట్",
+                            "yes", "ok", "okay", "sare", "avunu", "yep"
+                        ).any { lower.contains(it) }
+                        val isCancel = listOf("వద్దు", "రద్దు", "కాదు", "cancel", "no", "vaddu").any { lower.contains(it) }
+                        if (pendingAction != null) {
+                            if (isConfirm && !isCountingDown) {
+                                isCountingDown = true
+                            } else if (isCancel) {
+                                isCountingDown = false
+                                pendingAction = null
+                                countdownSeconds = 0
+                            }
                         }
                     }
                 }
@@ -1229,20 +1269,24 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 override fun onAiTranscript(text: String) {
                     val clean = text.trim()
                     if (clean.isNotEmpty()) {
-                        statusText = clean
-                        val last = chatMessages.lastOrNull()
-                        if (last != null && !last.isUser) {
-                            chatMessages[chatMessages.lastIndex] = ChatTurn(isUser = false, text = last.text + " " + clean)
-                        } else {
-                            chatMessages.add(ChatTurn(isUser = false, text = clean))
-                            if (chatMessages.size > 12) chatMessages.removeAt(0)
+                        mainHandler.post {
+                            statusText = clean
+                            val last = chatMessages.lastOrNull()
+                            if (last != null && !last.isUser) {
+                                chatMessages[chatMessages.lastIndex] = ChatTurn(isUser = false, text = last.text + " " + clean)
+                            } else {
+                                chatMessages.add(ChatTurn(isUser = false, text = clean))
+                                if (chatMessages.size > 12) chatMessages.removeAt(0)
+                            }
                         }
                     }
                 }
 
                 override fun onAiSpeakingState(speaking: Boolean) {
-                    isSpeaking = speaking
-                    isListening = !speaking && liveVoiceActive
+                    mainHandler.post {
+                        isSpeaking = speaking
+                        isListening = !speaking && liveVoiceActive
+                    }
                 }
 
                 override fun onToolCall(callId: String, name: String, args: JSONObject) {
@@ -1250,32 +1294,38 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 }
 
                 override fun onTurnComplete() {
-                    isSpeaking = false
-                    isListening = liveVoiceActive
+                    mainHandler.post {
+                        isSpeaking = false
+                        isListening = liveVoiceActive
+                    }
                 }
 
                 override fun onError(reason: String, isRateLimit: Boolean) {
-                    liveVoiceActive = false
-                    isThinkingAi = false
-                    isSpeaking = false
-                    isListening = false
-                    if (alwaysListeningEnabled) {
-                        try { WakeWordService.resumeAfterLive(context) } catch (_: Exception) { }
-                    }
-                    if (isRateLimit) {
-                        UsageQuotaManager.report429RateLimit()
-                        speak("ఫ్రీ కోటా నిండిపోయింది అండీ, కాసేపు Android వాయిస్ లో మాట్లాడుతాను.", addToChat = true, allowCloudTts = false)
-                    } else {
-                        statusText = "Live ఆగింది: $reason"
+                    mainHandler.post {
+                        liveVoiceActive = false
+                        isThinkingAi = false
+                        isSpeaking = false
+                        isListening = false
+                        if (alwaysListeningEnabled) {
+                            try { WakeWordService.resumeAfterLive(context) } catch (_: Exception) { }
+                        }
+                        if (isRateLimit) {
+                            UsageQuotaManager.report429RateLimit()
+                            speak("ఫ్రీ కోటా నిండిపోయింది అండీ, కాసేపు Android వాయిస్ లో మాట్లాడుతాను.", addToChat = true, allowCloudTts = false)
+                        } else {
+                            statusText = "Live ఆగింది: $reason"
+                        }
                     }
                 }
 
                 override fun onClosed() {
-                    liveVoiceActive = false
-                    isSpeaking = false
-                    isListening = false
-                    if (alwaysListeningEnabled) {
-                        try { WakeWordService.resumeAfterLive(context) } catch (_: Exception) { }
+                    mainHandler.post {
+                        liveVoiceActive = false
+                        isSpeaking = false
+                        isListening = false
+                        if (alwaysListeningEnabled) {
+                            try { WakeWordService.resumeAfterLive(context) } catch (_: Exception) { }
+                        }
                     }
                 }
             }
@@ -1386,7 +1436,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                     val intent = Intent(Intent.ACTION_SEARCH).apply {
                         setPackage("com.google.android.youtube")
                         putExtra("query", localGuard.query)
-                    }
+                    }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     try {
                         context.startActivity(intent)
                         AiraSafety.logActivity("పాట పెట్టాను: ${localGuard.query}")
@@ -2778,15 +2828,27 @@ private fun executePendingAction(
             val hasPerm = ContextCompat.checkSelfPermission(
                 context, Manifest.permission.CALL_PHONE
             ) == PackageManager.PERMISSION_GRANTED
-            context.startActivity(Intent(if (hasPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri))
-            AiraSafety.logActivity("${action.contact.name} కి కాల్ చేశాను")
-            speak("${action.contact.name} కి కాల్ చేస్తున్నాను.", false)
+            try {
+                val callIntent = Intent(if (hasPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(callIntent)
+                AiraSafety.logActivity("${action.contact.name} కి కాల్ చేశాను")
+                speak("${action.contact.name} కి కాల్ చేస్తున్నాను.", false)
+            } catch (_: Exception) {
+                try {
+                    val dialIntent = Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(dialIntent)
+                    speak("${action.contact.name} డయలర్ ఓపెన్ చేశాను.", false)
+                } catch (_: Exception) {
+                    speak("కాల్ ఓపెన్ కాలేదు. ఫోన్ అనుమతి చెక్ చేయండి.", false)
+                }
+            }
         }
         is PendingAction.SendWhatsApp -> {
             val digits = action.contact.phone.filter { it.isDigit() }
             val formatted = if (digits.length == 10) "91$digits" else digits
             val url = "https:" + "//" + "wa.me/$formatted?text=${Uri.encode(action.message)}"
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             AiraSafety.logActivity("${action.contact.name} కి వాట్సాప్ ఓపెన్ చేశాను")
             speak("వాట్సాప్ ఓపెన్ చేస్తున్నాను. Send నొక్కండి.", false)
         }
@@ -2794,6 +2856,7 @@ private fun executePendingAction(
             val smsUri = Uri.parse("smsto:${action.contact.phone}")
             val smsIntent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
                 putExtra("sms_body", action.message)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(smsIntent)
             AiraSafety.logActivity("${action.contact.name} కి SMS ఓపెన్ చేశాను")
@@ -2804,6 +2867,7 @@ private fun executePendingAction(
                 putExtra(AlarmClock.EXTRA_HOUR, action.hour)
                 putExtra(AlarmClock.EXTRA_MINUTES, action.minute)
                 putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
             AiraSafety.logActivity("${action.hour}:${action.minute} కి అలారం పెట్టాను")
@@ -2814,13 +2878,13 @@ private fun executePendingAction(
             val hasPerm = ContextCompat.checkSelfPermission(
                 context, Manifest.permission.CALL_PHONE
             ) == PackageManager.PERMISSION_GRANTED
-            context.startActivity(Intent(if (hasPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri))
+            context.startActivity(Intent(if (hasPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             AiraSafety.logActivity("112 ఎమర్జెన్సీ కాల్ చేశాను")
             speak("112 కి కాల్ చేస్తున్నాను.", false)
         }
         is PendingAction.CallCyberCrime1930 -> {
             val uri = Uri.fromParts("tel", "1930", null)
-            context.startActivity(Intent(Intent.ACTION_DIAL, uri))
+            context.startActivity(Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             AiraSafety.logActivity("1930 సైబర్ క్రైమ్ హెల్ప్‌లైన్ ఓపెన్ చేశాను")
             speak("1930 సైబర్ క్రైమ్ నంబర్ ఓపెన్ చేస్తున్నాను.", false)
         }
@@ -2850,13 +2914,14 @@ private fun executePendingAction(
                 val smsUri = Uri.parse("smsto:${sosNumbers.joinToString(",")}")
                 val smsIntent = Intent(Intent.ACTION_SENDTO, smsUri).apply {
                     putExtra("sms_body", sosMessage)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 context.startActivity(smsIntent)
                 AiraSafety.logActivity("ఫ్యామిలీ SOS SMS ఓపెన్ చేశాను")
             }
 
             val uri = Uri.fromParts("tel", "112", null)
-            context.startActivity(Intent(Intent.ACTION_DIAL, uri))
+            context.startActivity(Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             speak("ఫ్యామిలీకి SOS మెసేజ్ పంపి 112 డయల్ చేస్తున్నాను.", false)
         }
         is PendingAction.DisableKidsMode -> Unit
@@ -2911,13 +2976,13 @@ private fun openAppSafely(
     }
 
     if (q.contains("setting")) {
-        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+        context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         AiraSafety.logActivity("సెట్టింగ్స్ ఓపెన్ చేశాను")
         speak("సెట్టింగ్స్ ఓపెన్ చేస్తున్నాను.")
         return
     }
     if (q.contains("camera")) {
-        context.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
+        context.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         AiraSafety.logActivity("కెమెరా ఓపెన్ చేశాను")
         speak("కెమెరా ఓపెన్ చేస్తున్నాను.")
         return
@@ -2942,6 +3007,7 @@ private fun openAppSafely(
             for (pkg in pkgs) {
                 val direct = pm.getLaunchIntentForPackage(pkg)
                 if (direct != null) {
+                    direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(direct)
                     AiraSafety.logActivity("$key ఓపెన్ చేశాను")
                     speak("$key ఓపెన్ చేస్తున్నాను.")
@@ -2951,6 +3017,7 @@ private fun openAppSafely(
                     val fallbackIntent = Intent(Intent.ACTION_MAIN).apply {
                         addCategory(Intent.CATEGORY_LAUNCHER)
                         setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     context.startActivity(fallbackIntent)
                     AiraSafety.logActivity("$key ఓపెన్ చేశాను")
@@ -2970,6 +3037,7 @@ private fun openAppSafely(
     if (match != null) {
         val launch = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
         if (launch != null) {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(launch)
             AiraSafety.logActivity("${match.loadLabel(pm)} ఓపెన్ చేశాను")
             speak("${match.loadLabel(pm)} ఓపెన్ చేస్తున్నాను.")
@@ -2979,10 +3047,41 @@ private fun openAppSafely(
     speak("$query యాప్ దొరకలేదు.")
 }
 
+private fun normalizeContactKey(s: String): String {
+    return s.lowercase()
+        .replace("aa", "a")
+        .replace("ee", "i")
+        .replace("ii", "i")
+        .replace("oo", "u")
+        .replace("uu", "u")
+        .replace(" ", "")
+        .trim()
+}
+
+private fun expandContactAliases(qEngNorm: String): List<String> {
+    val aliases = mutableListOf(qEngNorm)
+    when {
+        qEngNorm.contains("nana") || qEngNorm.contains("nanna") || qEngNorm.contains("dad") || qEngNorm.contains("father") -> {
+            aliases.addAll(listOf("nana", "nanna", "dad", "father", "appa", "papa"))
+        }
+        qEngNorm.contains("ama") || qEngNorm.contains("amma") || qEngNorm.contains("mom") || qEngNorm.contains("mother") -> {
+            aliases.addAll(listOf("ama", "amma", "mom", "mother", "mummy"))
+        }
+        qEngNorm.contains("ana") || qEngNorm.contains("anna") || qEngNorm.contains("brother") -> {
+            aliases.addAll(listOf("ana", "anna", "brother", "bro"))
+        }
+        qEngNorm.contains("aka") || qEngNorm.contains("akka") || qEngNorm.contains("sister") -> {
+            aliases.addAll(listOf("aka", "akka", "sister", "sis"))
+        }
+    }
+    return aliases.distinct()
+}
+
 private fun findContacts(context: Context, query: String): List<ContactMatch> {
     val results = mutableListOf<ContactMatch>()
     val qLower = query.trim().lowercase()
-    val qEng = CommandHelper.teluguToEnglish(qLower)
+    val qEngNorm = normalizeContactKey(CommandHelper.teluguToEnglish(qLower))
+    val candidateKeys = expandContactAliases(qEngNorm)
     val cursor = context.contentResolver.query(
         ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
         arrayOf(
@@ -3001,8 +3100,12 @@ private fun findContacts(context: Context, query: String): List<ContactMatch> {
             val phone = c.getString(numIdx).orEmpty().trim()
             if (name.isEmpty() || phone.isEmpty()) continue
             val nameLower = name.lowercase()
-            val nameEng = CommandHelper.teluguToEnglish(nameLower)
-            if (nameLower.contains(qLower) || nameEng.contains(qEng) || qEng.contains(nameEng)) {
+            val nameEngNorm = normalizeContactKey(CommandHelper.teluguToEnglish(nameLower))
+            val matched = nameLower.contains(qLower) ||
+                candidateKeys.any { key ->
+                    key.isNotEmpty() && (nameEngNorm.contains(key) || (nameEngNorm.length >= 3 && key.contains(nameEngNorm)))
+                }
+            if (matched) {
                 if (results.none { it.phone == phone }) {
                     results.add(ContactMatch(name, phone))
                 }
