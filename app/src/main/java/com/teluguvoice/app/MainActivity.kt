@@ -1159,7 +1159,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
                     contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "permission_needed"))
-                    return@post@post
+                    return@post
                 }
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) {
                     callPermissionLauncher.launch(Manifest.permission.CALL_PHONE)
@@ -1187,7 +1187,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
                     contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "permission_needed"))
-                    return
+                    return@post
                 }
                 val matches = findContacts(context, target)
                 if (matches.size == 1) {
@@ -1274,7 +1274,7 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
 
                     if (lower == "ఆగు" || lower == "ఆపు" || lower == "stop" || lower == "bye") {
                         endConversation()
-                        return
+                        return@post
                     }
 
                     val isConfirm = listOf("సరే", "అవును", "చేయి", "yes", "ok", "sare").any { lower.contains(it) }
