@@ -1,3 +1,4 @@
+
 package com.teluguvoice.app
 
 sealed class VoiceCommand {
@@ -13,6 +14,119 @@ sealed class VoiceCommand {
     data class PlaySong(val query: String) : VoiceCommand()
     data class OpenApp(val appQuery: String) : VoiceCommand()
     data class Unknown(val rawText: String) : VoiceCommand()
+}
+
+object AiraPhrases {
+    fun callConfirm(name: String, last4: String): String {
+        val options = listOf(
+            "$name (చివరి 4 అంకెలు $last4) కి కాల్ చేయాలా? సరే అని చెప్పండి.",
+            "$name నంబర్ ($last4) కి కాల్ కలపమంటారా? సరే అనండి.",
+            "$name (చివరి అంకెలు $last4) కి ఫోన్ చేయాలా అండీ? సరే అని చెప్పండి.",
+            "$name ($last4) కి కాల్ కనెక్ట్ చేయనా? ఓకే అయితే సరే అనండి.",
+            "$name (చివరి 4 అంకెలు $last4) కి కాల్ స్టార్ట్ చేయాలా? సరే లేదా వద్దు చెప్పండి."
+        )
+        return options.random()
+    }
+
+    fun whatsappConfirm(name: String, last4: String, msg: String): String {
+        val options = listOf(
+            "$name ($last4) కి వాట్సాప్‌లో '$msg' పంపాలా? సరే అని చెప్పండి.",
+            "$name (చివరి అంకెలు $last4) కి వాట్సాప్ మెసేజ్ '$msg' పంపమంటారా? సరే అనండి.",
+            "$name ($last4) కి వాట్సాప్‌లో '$msg' అని పెట్టనా? ఓకే అయితే సరే చెప్పండి.",
+            "$name (నంబర్ $last4) కి '$msg' వాట్సాప్ చేయాలా అండీ? సరే అని చెప్పండి."
+        )
+        return options.random()
+    }
+
+    fun smsConfirm(name: String, last4: String, msg: String): String {
+        val options = listOf(
+            "$name ($last4) కి SMS '$msg' పంపాలా? సరే అని చెప్పండి.",
+            "$name (చివరి అంకెలు $last4) కి '$msg' అని SMS పంపమంటారా? సరే అనండి.",
+            "$name ($last4) కి '$msg' మెసేజ్ SMS చేయనా అండీ? సరే చెప్పండి.",
+            "$name (నంబర్ $last4) కి SMS '$msg' పంపడానికి సరే అని చెప్పండి."
+        )
+        return options.random()
+    }
+
+    fun alarmConfirm(hour: Int, minute: Int): String {
+        val hhmm = "$hour:${minute.toString().padStart(2, '0')}"
+        val options = listOf(
+            "$hhmm కి అలారం పెట్టాలా? సరే అని చెప్పండి.",
+            "$hhmm కి అలారం సెట్ చేయమంటారా అండీ? సరే అనండి.",
+            "$hhmm టైం కి అలారం పెట్టనా? ఓకే అయితే సరే చెప్పండి.",
+            "$hhmm కి అలారం ఫిక్స్ చేయాలా? సరే లేదా వద్దు అనండి."
+        )
+        return options.random()
+    }
+
+    fun actionCancelled(): String {
+        val options = listOf(
+            "సరే అండీ, రద్దు చేశాను.",
+            "ఓకే, క్యాన్సిల్ చేశాను.",
+            "సరే, చేయలేదు లెండి.",
+            "పక్కన పెట్టేశాను అండీ.",
+            "రద్దు చేశాను, ఇంకేమైనా కావాలా?"
+        )
+        return options.random()
+    }
+
+    fun actionDeclined(): String {
+        val options = listOf(
+            "సరే, వద్దు లెండి.",
+            "ఓకే అండీ, ఆపేశాను.",
+            "సరే, చేయట్లేదు.",
+            "పర్లేదు అండీ, క్యాన్సిల్ చేశాను."
+        )
+        return options.random()
+    }
+
+    fun torchToggled(turnOn: Boolean): String {
+        return if (turnOn) {
+            listOf(
+                "టార్చ్ ఆన్ చేశాను.",
+                "ఫ్లాష్ లైట్ ఆన్ చేశాను అండీ.",
+                "లైట్ వేసేశాను.",
+                "టార్చ్ ఆన్ అయింది అండీ."
+            ).random()
+        } else {
+            listOf(
+                "టార్చ్ ఆఫ్ చేశాను.",
+                "ఫ్లాష్ లైట్ ఆపేశాను అండీ.",
+                "లైట్ ఆఫ్ చేశాను.",
+                "టార్చ్ బంద్ చేశాను అండీ."
+            ).random()
+        }
+    }
+
+    fun callingNow(name: String): String {
+        val options = listOf(
+            "$name కి కాల్ చేస్తున్నాను.",
+            "$name కి ఫోన్ కలుపుతున్నాను అండీ.",
+            "$name కి కాల్ కనెక్ట్ చేస్తున్నాను.",
+            "ఇప్పుడే $name కి కాల్ చేస్తున్నాను."
+        )
+        return options.random()
+    }
+
+    fun contactNotFound(target: String): String {
+        val options = listOf(
+            "$target నంబర్ మీ ఫోన్‌లో దొరకలేదు.",
+            "$target పేరుతో కాంటాక్ట్ కనిపించలేదు అండీ.",
+            "మీ కాంటాక్ట్స్‌లో $target దొరకలేదు.",
+            "$target నంబర్ నాకు కనిపించట్లేదు, పేరు మళ్ళీ చెప్పండి."
+        )
+        return options.random()
+    }
+
+    fun askContactName(): String {
+        val options = listOf(
+            "ఎవరికి చేయాలో పేరు చెప్పండి అండీ.",
+            "ఎవరి పేరు కావాలో మళ్ళీ చెప్పండి.",
+            "కాంటాక్ట్ పేరు స్పష్టంగా చెప్పండి అండీ.",
+            "ఎవరికి కాల్ చేయాలో పేరు చెప్పగలరా?"
+        )
+        return options.random()
+    }
 }
 
 object CommandHelper {
