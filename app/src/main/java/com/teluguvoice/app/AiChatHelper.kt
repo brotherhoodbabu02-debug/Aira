@@ -2,6 +2,7 @@ package com.teluguvoice.app
 
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -83,6 +84,8 @@ object AiChatHelper {
         question: String,
         mood: String = "CALM",
         voiceName: String = UsageQuotaManager.DEFAULT_VOICE_NAME,
+        avoidOpenings: List<String> = emptyList(),
+        isFactualOrCommand: Boolean = false,
         onFirstToken: (Long) -> Unit,
         onSentence: (String) -> Unit,
         onComplete: (String, Long) -> Unit,
@@ -111,6 +114,10 @@ object AiChatHelper {
                         put("mood", mood)
                         put("voiceName", voiceName)
                         put("stream", true)
+                        put("isFactualOrCommand", isFactualOrCommand)
+                        if (avoidOpenings.isNotEmpty()) {
+                            put("avoidOpenings", JSONArray(avoidOpenings))
+                        }
                     }
 
                     OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -213,7 +220,9 @@ object AiChatHelper {
         question: String,
         mood: String = "CALM",
         wantVoice: Boolean = false,
-        voiceName: String = UsageQuotaManager.DEFAULT_VOICE_NAME
+        voiceName: String = UsageQuotaManager.DEFAULT_VOICE_NAME,
+        avoidOpenings: List<String> = emptyList(),
+        isFactualOrCommand: Boolean = false
     ): AiResult {
         var conn: HttpURLConnection? = null
         return try {
@@ -232,6 +241,10 @@ object AiChatHelper {
                 put("wantVoice", wantVoice)
                 put("voiceName", voiceName)
                 put("stream", false)
+                put("isFactualOrCommand", isFactualOrCommand)
+                if (avoidOpenings.isNotEmpty()) {
+                    put("avoidOpenings", JSONArray(avoidOpenings))
+                }
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -325,7 +338,8 @@ object AiChatHelper {
 
     fun fetchLiveToken(
         voiceName: String = UsageQuotaManager.DEFAULT_VOICE_NAME,
-        mood: String = "CALM"
+        mood: String = "CALM",
+        avoidOpenings: List<String> = emptyList()
     ): LiveTokenResult {
         var conn: HttpURLConnection? = null
         return try {
@@ -342,6 +356,9 @@ object AiChatHelper {
                 put("action", "live_token")
                 put("voiceName", voiceName)
                 put("mood", mood)
+                if (avoidOpenings.isNotEmpty()) {
+                    put("avoidOpenings", JSONArray(avoidOpenings))
+                }
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
