@@ -1,4 +1,3 @@
-
 package com.teluguvoice.app
 
 import android.Manifest
@@ -210,24 +209,44 @@ private fun buildLiveToolsJson(): JSONArray {
 }
 
 class MainActivity : ComponentActivity() {
+    private val triggerSeqState = mutableIntStateOf(0)
+
+    private fun isVoiceTriggerIntent(intent: Intent?): Boolean {
+        if (intent == null) return false
+        val act = intent.action.orEmpty()
+        return intent.getBooleanExtra("from_wake_word", false) ||
+            act == "com.teluguvoice.app.ACTION_TRIGGER_VOICE" ||
+            act == Intent.ACTION_ASSIST
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val launchedFromWake = intent?.getBooleanExtra("from_wake_word", false) == true
+        if (isVoiceTriggerIntent(intent)) {
+            triggerSeqState.intValue = 1
+        }
         setContent {
             MaterialTheme(colorScheme = AiraLightColors) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = Color(0xFFFAF8F5)
                 ) {
-                    AiraScreen(launchedFromWake = launchedFromWake)
+                    AiraScreen(triggerVoiceSeq = triggerSeqState.intValue)
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (isVoiceTriggerIntent(intent)) {
+            triggerSeqState.intValue = triggerSeqState.intValue + 1
         }
     }
 }
 
 @Composable
-fun AiraScreen(launchedFromWake: Boolean = false) {
+fun AiraScreen(triggerVoiceSeq: Int = 0) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -245,6 +264,9 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
     }
     var alwaysListeningEnabled by remember {
         mutableStateOf(prefs.getBoolean("always_listening_wake", false))
+    }
+    var mediaButtonEnabled by remember {
+        mutableStateOf(prefs.getBoolean("media_button_trigger_enabled", false))
     }
 
     var statusText by remember { mutableStateOf("మాట్లాడటానికి గోళం నొక్కండి") }
@@ -425,8 +447,26 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
         if (alwaysListeningEnabled && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             try { WakeWordService.start(context) } catch (_: Exception) { }
         }
-        if (launchedFromWake) {
-            mainHandler.postDelayed({ startLiveCallRef?.invoke() }, 450L)
+        if (mediaButtonEnabled) {
+            AiraMediaButtonManager.start(context) {
+                mainHandler.post { startLiveCallRef?.invoke() }
+            }
+        }
+    }
+
+    LaunchedEffect(triggerVoiceSeq) {
+        if (triggerVoiceSeq > 0) {
+            delay(350L)
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                showMicConsent = true
+            } else if (realVoiceEnabled && onlineAiConsentGiven && isNetworkAvailable(context)) {
+                startLiveCallRef?.invoke()
+            } else {
+                handsFreeActive = true
+                isMuted = false
+                lastSpeechTimeMs = System.currentTimeMillis()
+                startListeningRef?.invoke()
+            }
         }
     }
 
@@ -1901,6 +1941,21 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (isListening) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xFFDCFCE7),
+                        modifier = Modifier.padding(bottom = 10.dp)
+                    ) {
+                        Text(
+                            text = "🎙️ మైక్ ఆన్ — వింటోంది",
+                            color = Color(0xFF15803D),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                }
                 AnimatedAiraOrb(
                     state = orbState,
                     mood = currentMood,
@@ -2392,6 +2447,42 @@ fun AiraScreen(launchedFromWake: Boolean = false) {
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("🧠 నా మెమరీలు చూడండి / తొలగించండి (${savedMemories.size})") }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🎧 Bluetooth / Headset బటన్")
+                        Switch(
+                            checked = mediaButtonEnabled,
+                            onCheckedChange = { enable ->
+                                mediaButtonEnabled = enable
+                                prefs.edit().putBoolean("media_button_trigger_enabled", enable).apply()
+                                if (enable) {
+                                    AiraMediaButtonManager.start(context) {
+                                        mainHandler.post { startLiveCallRef?.invoke() }
+                                    }
+                                } else {
+                                    AiraMediaButtonManager.stop()
+                                }
+                            }
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            showSettingsDialog = false
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS))
+                            } catch (_: Exception) {
+                                try {
+                                    context.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                                } catch (_: Exception) { }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("🎙️ Default Assistant గా Set Cheyyi") }
 
                     Surface(
                         shape = RoundedCornerShape(12.dp),
