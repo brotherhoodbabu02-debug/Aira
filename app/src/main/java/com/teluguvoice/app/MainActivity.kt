@@ -601,7 +601,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         val canTryDespinaTts = allowCloudTts &&
             realVoiceEnabled &&
             !liveVoiceActive &&
-            text.length <= 140 &&
+            text.length <= 300 &&
             isNetworkAvailable(context) &&
             !UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = false)
 
@@ -702,7 +702,10 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 },
                 onSentence = { sentence ->
                     isThinkingAi = false
-                    if (ttsReady) {
+                    val preferDespinaCloudTts = realVoiceEnabled &&
+                        isNetworkAvailable(context) &&
+                        !UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = false)
+                    if (!preferDespinaCloudTts && ttsReady) {
                         applyMoodTts(detectedMood)
                         if (!firstSentenceSpoken) {
                             firstSentenceSpoken = true
@@ -757,20 +760,27 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             " మనం చాలాసేపు మాట్లాడుకున్నాం, కాసేపు విశ్రాంతి తీసుకోండి."
                         } else ""
                         val finalDisplay = cleanReply + extraBreak
-                        statusText = finalDisplay
-                        chatMessages.add(ChatTurn(isUser = false, text = finalDisplay))
-                        if (chatMessages.size > 12) chatMessages.removeAt(0)
+                        val preferDespinaCloudTts = realVoiceEnabled &&
+                            isNetworkAvailable(context) &&
+                            !UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = false)
+                        if (preferDespinaCloudTts && !firstSentenceSpoken) {
+                            speak(finalDisplay, addToChat = true, mood = detectedMood, allowCloudTts = true)
+                        } else {
+                            statusText = finalDisplay
+                            chatMessages.add(ChatTurn(isUser = false, text = finalDisplay))
+                            if (chatMessages.size > 12) chatMessages.removeAt(0)
 
-                        if (ttsReady) {
-                            if (!firstSentenceSpoken) {
-                                applyMoodTts(detectedMood)
-                                isSpeaking = true
-                                val spokenText = if (quotaNotice != null) "$quotaNotice $finalDisplay" else finalDisplay
-                                tts.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
-                            } else if (extraBreak.isNotEmpty()) {
-                                tts.speak(extraBreak, TextToSpeech.QUEUE_ADD, null, "aira_utt")
-                            } else {
-                                tts.speak("", TextToSpeech.QUEUE_ADD, null, "aira_utt")
+                            if (ttsReady) {
+                                if (!firstSentenceSpoken) {
+                                    applyMoodTts(detectedMood)
+                                    isSpeaking = true
+                                    val spokenText = if (quotaNotice != null) "$quotaNotice $finalDisplay" else finalDisplay
+                                    tts.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
+                                } else if (extraBreak.isNotEmpty()) {
+                                    tts.speak(extraBreak, TextToSpeech.QUEUE_ADD, null, "aira_utt")
+                                } else {
+                                    tts.speak("", TextToSpeech.QUEUE_ADD, null, "aira_utt")
+                                }
                             }
                         }
                     }
@@ -1523,15 +1533,20 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         disambiguationContacts = emptyList()
 
         val hasOpenWord = listOf("open", "ఓపెన్", "తెరువు", "launch", "స్టార్ట్").any { lower.contains(it) }
-        val knownAppKeywords = listOf(
-            "whatsapp", "వాట్సాప్", "youtube", "యూట్యూబ్", "chrome", "క్రోమ్",
+        val waAppVariants = listOf(
+            "whatsapp", "వాట్సాప్", "వాట్సప్", "వాట్స్అప్", "వాట్సఅప్",
+            "వాట్స్ యాప్", "వాట్స్\u200cయాప్", "vatsap", "watsapp"
+        )
+        val knownAppKeywords = waAppVariants + listOf(
+            "youtube", "యూట్యూబ్", "chrome", "క్రోమ్",
             "camera", "కెమెరా", "maps", "మ్యాప్స్", "settings", "సెట్టింగ్స్",
             "instagram", "facebook", "telegram", "phonepe", "gpay", "paytm"
         )
         val matchedApp = knownAppKeywords.firstOrNull { lower.contains(it) }
         val hasSendOrChatWord = listOf("పంపు", "మెసేజ్", "send", "message", "msg", "కాల్", "call", "chat", "చాట్").any { lower.contains(it) }
         if (hasOpenWord && matchedApp != null && !hasSendOrChatWord) {
-            if (matchedApp == "whatsapp" || matchedApp == "వాట్సాప్") {
+            val isWa = waAppVariants.contains(matchedApp)
+            if (isWa) {
                 if (AiraSafety.isPhoneLocked(context)) {
                     return
                 }
@@ -1539,7 +1554,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 waitingForWhatsAppMessage = false
                 waFlowUpdatedAtMs = System.currentTimeMillis()
             }
-            openAppSafely(context, matchedApp, safeModeEnabled) { speak(it, addToChat = true) }
+            openAppSafely(context, if (isWa) "whatsapp" else matchedApp, safeModeEnabled) { speak(it, addToChat = true) }
             return
         }
 
@@ -1653,6 +1668,15 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 return
             }
             is VoiceCommand.OpenApp -> {
+                val appQ = localGuard.appQuery.lowercase(Locale.ROOT)
+                if (appQ.contains("whatsapp") || appQ.contains("వాట్సాప్") || appQ.contains("వాట్సప్") || appQ.contains("వాట్స్అప్")) {
+                    if (AiraSafety.isPhoneLocked(context)) {
+                        return
+                    }
+                    waitingForWhatsAppContact = true
+                    waitingForWhatsAppMessage = false
+                    waFlowUpdatedAtMs = System.currentTimeMillis()
+                }
                 openAppSafely(context, localGuard.appQuery, safeModeEnabled) { speak(it, addToChat = true) }
                 return
             }
@@ -3511,7 +3535,13 @@ private fun openAppSafely(
     safeMode: Boolean,
     speak: (String) -> Unit
 ) {
-    val q = CommandHelper.teluguToEnglish(query).lowercase()
+    val rawQ = query.lowercase()
+    val mappedQ = if (listOf("వాట్సాప్", "వాట్సప్", "వాట్స్అప్", "వాట్సఅప్", "వాట్స్ యాప్", "vatsap", "watsapp", "vaatsap", "waatsap").any { rawQ.contains(it) }) {
+        "whatsapp"
+    } else {
+        CommandHelper.teluguToEnglish(query).lowercase()
+    }
+    val q = if (listOf("vaatsap", "vatsap", "waatsap", "watsap").any { mappedQ.contains(it) }) "whatsapp" else mappedQ
     val blockedInSafeMode = listOf("phonepe", "gpay", "paytm", "bhim", "tez", "play store", "vending")
     if (safeMode && blockedInSafeMode.any { q.contains(it) }) {
         speak("కిడ్స్ సేఫ్ మోడ్ లో పేమెంట్ యాప్స్ లేదా ప్లే స్టోర్ ఓపెన్ చేయలేను.")
