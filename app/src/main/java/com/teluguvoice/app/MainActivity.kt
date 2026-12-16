@@ -379,6 +379,10 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     var disambiguationCommand by remember { mutableStateOf<ParsedCommand?>(null) }
     var disambiguationLiveType by remember { mutableStateOf<AllowedCommand?>(null) }
     var disambiguationLiveMsg by remember { mutableStateOf("") }
+    var activeWhatsAppContact by remember { mutableStateOf<ContactMatch?>(null) }
+    var waitingForWhatsAppContact by remember { mutableStateOf(false) }
+    var waitingForWhatsAppMessage by remember { mutableStateOf(false) }
+    var waFlowUpdatedAtMs by remember { mutableLongStateOf(0L) }
 
     var ttsReady by remember { mutableStateOf(false) }
     var teluguVoices by remember { mutableStateOf<List<Voice>>(emptyList()) }
@@ -966,6 +970,19 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { }
 
+    fun resetWaFlowState() {
+        activeWhatsAppContact = null
+        waitingForWhatsAppContact = false
+        waitingForWhatsAppMessage = false
+        waFlowUpdatedAtMs = 0L
+    }
+
+    fun resetWaFlowIfExpired() {
+        if (waFlowUpdatedAtMs > 0L && (System.currentTimeMillis() - waFlowUpdatedAtMs) > 60_000L) {
+            resetWaFlowState()
+        }
+    }
+
     fun endConversation() {
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         liveVoiceActive = false
@@ -976,6 +993,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         commandQueue.clear()
         pendingAction = null
         isCountingDown = false
+        resetWaFlowState()
         try { speechRecognizer.stopListening() } catch (_: Exception) { }
         try { speechRecognizer.cancel() } catch (_: Exception) { }
         isListening = false
@@ -1405,6 +1423,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         lastSpeechTimeMs = System.currentTimeMillis()
         emptyListenRetries = 0
         val lower = rawText.trim().lowercase(Locale.ROOT)
+        resetWaFlowIfExpired()
 
         if (lower == "ఆగు" || lower == "aagu" || lower == "ఆపు" || lower == "stop") {
             endConversation()
@@ -1446,12 +1465,56 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         if (chatMessages.size > 12) chatMessages.removeAt(0)
         pendingAction = null
         isCountingDown = false
-        disambiguationContacts = emptyList()
         showCrisisCard = false
         showLonelyCard = false
 
         val detectedMood = AiraSafety.detectMood(rawText)
         currentMood = detectedMood
+
+        // Voice disambiguation if multiple contacts matched
+        if (disambiguationContacts.isNotEmpty()) {
+            val pickIdx = when {
+                lower.contains("1") || lower.contains("మొదటి") || lower.contains("ఒకటి") || lower.contains("first") -> 0
+                lower.contains("2") || lower.contains("రెండో") || lower.contains("రెండు") || lower.contains("second") -> 1
+                lower.contains("3") || lower.contains("మూడో") || lower.contains("మూడు") || lower.contains("third") -> 2
+                lower.contains("4") || lower.contains("నాలుగో") || lower.contains("నాలుగు") || lower.contains("fourth") -> 3
+                else -> disambiguationContacts.indexOfFirst { it.name.lowercase().contains(lower) || lower.contains(it.name.lowercase()) }
+            }
+            if (pickIdx in disambiguationContacts.indices) {
+                val chosen = disambiguationContacts[pickIdx]
+                val liveType = disambiguationLiveType
+                val cmd = disambiguationCommand
+                val msg = cmd?.message?.ifEmpty { disambiguationLiveMsg } ?: disambiguationLiveMsg
+                disambiguationContacts = emptyList()
+                disambiguationCommand = null
+                disambiguationLiveType = null
+                disambiguationLiveMsg = ""
+
+                val digits = chosen.phone.filter { it.isDigit() }
+                val formatted = if (digits.length == 10) "91$digits" else digits
+                val last4 = digits.takeLast(4)
+                val effectiveCmd = cmd?.command ?: liveType
+                if (effectiveCmd == AllowedCommand.SEND_WHATSAPP && msg.isNotEmpty()) {
+                    pendingAction = PendingAction.SendWhatsApp(chosen, msg)
+                    pendingPrompt = AiraPhrases.whatsappAskToSend(chosen.name, msg)
+                    speak(pendingPrompt, addToChat = true)
+                } else if (effectiveCmd == AllowedCommand.CALL_CONTACT) {
+                    pendingAction = PendingAction.MakeCall(chosen)
+                    pendingPrompt = AiraPhrases.callConfirm(chosen.name, last4)
+                    speak(pendingPrompt, addToChat = true)
+                } else {
+                    activeWhatsAppContact = chosen
+                    waitingForWhatsAppContact = false
+                    waitingForWhatsAppMessage = true
+                    waFlowUpdatedAtMs = System.currentTimeMillis()
+                    val waUrl = "https:" + "//" + "wa.me/$formatted"
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+                    speak("${chosen.name} చాట్ ఓపెన్ చేశాను. ఏం మెసేజ్ పెట్టాలో చెప్పండి.", addToChat = true)
+                }
+                return
+            }
+        }
+        disambiguationContacts = emptyList()
 
         val hasOpenWord = listOf("open", "ఓపెన్", "తెరువు", "launch", "స్టార్ట్").any { lower.contains(it) }
         val knownAppKeywords = listOf(
@@ -1460,13 +1523,91 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             "instagram", "facebook", "telegram", "phonepe", "gpay", "paytm"
         )
         val matchedApp = knownAppKeywords.firstOrNull { lower.contains(it) }
-        val hasSendWord = listOf("పంపు", "మెసేజ్", "send", "message", "msg", "కాల్", "call").any { lower.contains(it) }
-        if (hasOpenWord && matchedApp != null && !hasSendWord) {
+        val hasSendOrChatWord = listOf("పంపు", "మెసేజ్", "send", "message", "msg", "కాల్", "call", "chat", "చాట్").any { lower.contains(it) }
+        if (hasOpenWord && matchedApp != null && !hasSendOrChatWord) {
+            if (matchedApp == "whatsapp" || matchedApp == "వాట్సాప్") {
+                if (AiraSafety.isPhoneLocked(context)) {
+                    return
+                }
+                waitingForWhatsAppContact = true
+                waitingForWhatsAppMessage = false
+                waFlowUpdatedAtMs = System.currentTimeMillis()
+            }
             openAppSafely(context, matchedApp, safeModeEnabled) { speak(it, addToChat = true) }
             return
         }
 
+        fun openWhatsAppChatForQuery(targetName: String) {
+            if (AiraSafety.isPhoneLocked(context)) {
+                return
+            }
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                return
+            }
+            val matches = findContacts(context, targetName)
+            when {
+                matches.isEmpty() -> {
+                    waFlowUpdatedAtMs = System.currentTimeMillis()
+                    speak(AiraPhrases.contactNotFound(targetName), addToChat = true)
+                }
+                matches.size == 1 -> {
+                    val c = matches.first()
+                    activeWhatsAppContact = c
+                    waitingForWhatsAppContact = false
+                    waitingForWhatsAppMessage = true
+                    waFlowUpdatedAtMs = System.currentTimeMillis()
+                    val digits = c.phone.filter { it.isDigit() }
+                    val formatted = if (digits.length == 10) "91$digits" else digits
+                    val waUrl = "https:" + "//" + "wa.me/$formatted"
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+                    AiraSafety.logActivity("${c.name} వాట్సాప్ చాట్ ఓపెన్ చేశాను")
+                    speak("${c.name} వాట్సాప్ చాట్ ఓపెన్ చేశాను. ఏం మెసేజ్ పెట్టాలో చెప్పండి.", addToChat = true)
+                }
+                else -> {
+                    disambiguationCommand = null
+                    disambiguationLiveType = null
+                    disambiguationLiveMsg = ""
+                    disambiguationContacts = matches.take(4)
+                    waFlowUpdatedAtMs = System.currentTimeMillis()
+                    val namesList = disambiguationContacts.mapIndexed { idx, cm -> "${idx + 1}. ${cm.name}" }.joinToString(", ")
+                    speak("ఒకటి కంటే ఎక్కువ మంది దొరికారు: $namesList. ఎవరి చాట్ ఓపెన్ చేయాలో నంబర్ చెప్పండి.", addToChat = true)
+                }
+            }
+        }
+
+        fun prefillWhatsAppChatMessage(msg: String) {
+            if (AiraSafety.isPhoneLocked(context)) {
+                return
+            }
+            val c = activeWhatsAppContact
+            if (c == null) {
+                waitingForWhatsAppContact = true
+                waFlowUpdatedAtMs = System.currentTimeMillis()
+                speak("ముందు ఎవరి చాట్ ఓపెన్ చేయాలో పేరు చెప్పండి అండీ.", addToChat = true)
+                return
+            }
+            val cleanMsg = msg.trim()
+            if (cleanMsg.isEmpty()) return
+            val digits = c.phone.filter { it.isDigit() }
+            val formatted = if (digits.length == 10) "91$digits" else digits
+            val waUrl = "https:" + "//" + "wa.me/$formatted?text=${Uri.encode(cleanMsg)}"
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+            waitingForWhatsAppMessage = false
+            waFlowUpdatedAtMs = System.currentTimeMillis()
+            AiraSafety.logActivity("${c.name} వాట్సాప్ మెసేజ్ సిద్ధం చేశాను")
+            speak("మెసేజ్ రెడీ, మీరు సెండ్ నొక్కండి.", addToChat = true)
+        }
+
         when (val localGuard = CommandHelper.parse(rawText)) {
+            is VoiceCommand.OpenWhatsAppChat -> {
+                openWhatsAppChatForQuery(localGuard.targetName)
+                return
+            }
+            is VoiceCommand.PrefillWhatsAppMessage -> {
+                prefillWhatsAppChatMessage(localGuard.messageText)
+                return
+            }
             is VoiceCommand.CrisisSupport -> {
                 handsFreeActive = false
                 showCrisisCard = true
@@ -1509,7 +1650,18 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 openAppSafely(context, localGuard.appQuery, safeModeEnabled) { speak(it, addToChat = true) }
                 return
             }
-            else -> Unit
+            else -> {
+                val trimmed = rawText.trim()
+                val looksLikeQuestion = listOf("ఏమిటి", "ఎలా", "ఎప్పుడు", "ఎందుకు", "ఎవరు", "what", "how", "why", "when", "who", "?").any { lower.contains(it) }
+                if (waitingForWhatsAppContact && !looksLikeQuestion && trimmed.split(Regex("\\s+")).size <= 4) {
+                    openWhatsAppChatForQuery(trimmed)
+                    return
+                }
+                if (waitingForWhatsAppMessage && activeWhatsAppContact != null && !looksLikeQuestion) {
+                    prefillWhatsAppChatMessage(trimmed)
+                    return
+                }
+            }
         }
 
         val online = isNetworkAvailable(context)
@@ -3163,12 +3315,15 @@ private fun executePendingAction(
             speak(AiraPhrases.callingNow(action.contact.name), false)
         }
         is PendingAction.SendWhatsApp -> {
+            if (AiraSafety.isPhoneLocked(context)) {
+                return
+            }
             val digits = action.contact.phone.filter { it.isDigit() }
             val formatted = if (digits.length == 10) "91$digits" else digits
             val url = "https:" + "//" + "wa.me/$formatted?text=${Uri.encode(action.message)}"
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            AiraSafety.logActivity("${action.contact.name} కి వాట్సాప్ ఓపెన్ చేశాను")
-            speak("వాట్సాప్ ఓపెన్ చేస్తున్నాను. Send నొక్కండి.", false)
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+            AiraSafety.logActivity("${action.contact.name} వాట్సాప్ మెసేజ్ సిద్ధం చేశాను")
+            speak("మెసేజ్ రెడీ, మీరు సెండ్ నొక్కండి.", false)
         }
         is PendingAction.SendSms -> {
             val smsUri = Uri.parse("smsto:${action.contact.phone}")
