@@ -28,6 +28,8 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@drawable/ic_aira_launcher"
+        android:roundIcon="@drawable/ic_aira_launcher"
         android:label="Aira"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
