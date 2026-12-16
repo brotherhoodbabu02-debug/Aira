@@ -233,10 +233,10 @@ object CommandHelper {
         }
 
         // 7. Phone Call
-        val callWords = listOf("call", "కాల్", "ఫోన్ చేయి", "ఫోన్ చెయ్యి", "ఫోన్ చేయండి")
+        val callWords = listOf("call", "కాల్", "ఫోన్ చేయి", "ఫోన్ చెయ్యి", "ఫోన్ చేయ్", "ఫోన్ చెయ్", "ఫోన్ చెయ్యు", "ఫోన్ చేయండి", "ఫోన్ కొట్టు")
         if (callWords.any { lower.contains(it) }) {
             val cleaned = text
-                .replace(Regex("(?i)(call|కాల్|ఫోన్|చేయి|చెయ్యి|చేయండి|కి|కు|to)"), " ")
+                .replace(Regex("(?i)(call|కాల్|ఫోన్|చేయి|చెయ్యి|చేయ్|చెయ్|చెయ్యు|చేయండి|కొట్టు|కి|కు|to)"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
             return VoiceCommand.Call(cleaned)
@@ -270,15 +270,24 @@ object CommandHelper {
     private fun parseWhatsApp(text: String, keyword: String): VoiceCommand.WhatsApp {
         val idx = text.lowercase().indexOf(keyword.lowercase())
         val before = text.substring(0, idx).trim()
-        val after = text.substring(idx + keyword.length).trim()
+        var after = text.substring(idx + keyword.length).trim()
+        after = after.replace(Regex("^(లో|lo)\\s*"), "").trim()
 
-        val targetName = before
+        var targetName = before
             .replace(Regex("(కి|కు|తో|to)$"), "")
             .trim()
 
+        if (targetName.isEmpty()) {
+            val kiMatch = Regex("^(\\S+)(?:కి|కు|తో)\\s+(.+)$").find(after)
+            if (kiMatch != null) {
+                targetName = kiMatch.groupValues[1].trim()
+                after = kiMatch.groupValues[2].trim()
+            }
+        }
+
         val messageText = after
-            .replace(Regex("^(?i)(మెసేజ్|మెసేజ్‌|message|పంపు|పంపించు|send|అని)\\s*"), "")
-            .replace(Regex("\\s*(పంపు|పంపించు|అని)$"), "")
+            .replace(Regex("^(?i)(మెసేజ్|మెసేజ్‌|message|పంపు|పంపించు|పెట్టు|send|అని)\\s*"), "")
+            .replace(Regex("\\s*(అని)?\\s*(మెసేజ్|message)?\\s*(పంపు|పంపించు|పెట్టు|send|అని)$"), "")
             .trim()
 
         return VoiceCommand.WhatsApp(
