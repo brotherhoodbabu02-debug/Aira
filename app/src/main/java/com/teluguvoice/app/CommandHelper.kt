@@ -214,10 +214,15 @@ object CommandHelper {
             }
         }
 
-        // 5. WhatsApp message
-        val waKeywords = listOf("వాట్సాప్", "వాట్స్అప్", "వాట్సఅప్", "వాట్సప్", "వాట్స్ యాప్", "whatsapp", "vatsap", "watsapp")
+        // 5. WhatsApp open vs WhatsApp message
+        val waKeywords = listOf("వాట్సాప్", "వాట్స్అప్", "వాట్సఅప్", "వాట్సప్", "వాట్స్ యాప్", "వాట్స్\u200cయాప్", "whatsapp", "vatsap", "watsapp")
         val matchedWa = waKeywords.firstOrNull { lower.contains(it) }
         if (matchedWa != null) {
+            val isOpenOnly = listOf("open", "ఓపెన్", "తెరువు", "తెరవండి", "launch", "స్టార్ట్").any { lower.contains(it) } &&
+                listOf("పంపు", "మెసేజ్", "send", "message", "msg", "చాట్", "chat").none { lower.contains(it) }
+            if (isOpenOnly) {
+                return VoiceCommand.OpenApp("whatsapp")
+            }
             return parseWhatsApp(text, matchedWa)
         }
 
