@@ -1,3 +1,4 @@
+
 package com.teluguvoice.app
 
 import android.Manifest
@@ -113,19 +114,19 @@ sealed class PendingAction {
 }
 
 private val AiraLightColors = lightColorScheme(
-    primary = Color(0xFFE86A33),
+    primary = Color(0xFF7AA7C7),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFFFEDE3),
-    onPrimaryContainer = Color(0xFF431407),
-    secondary = Color(0xFFF59E0B),
-    secondaryContainer = Color(0xFFFEF3C7),
-    onSecondaryContainer = Color(0xFF451A03),
-    background = Color(0xFFFAF8F5),
+    primaryContainer = Color(0xFFE3EDF4),
+    onPrimaryContainer = Color(0xFF242C35),
+    secondary = Color(0xFF9AC2DE),
+    secondaryContainer = Color(0xFFEAF2F8),
+    onSecondaryContainer = Color(0xFF242C35),
+    background = Color(0xFFF4F6F8),
     surface = Color(0xFFFFFFFF),
-    surfaceVariant = Color(0xFFF3EFEA),
-    onBackground = Color(0xFF1C1917),
-    onSurface = Color(0xFF1C1917),
-    onSurfaceVariant = Color(0xFF78716C),
+    surfaceVariant = Color(0xFFE9EFF4),
+    onBackground = Color(0xFF242C35),
+    onSurface = Color(0xFF242C35),
+    onSurfaceVariant = Color(0xFF64748B),
     error = Color(0xFFDC2626),
     errorContainer = Color(0xFFFEE2E2),
     onErrorContainer = Color(0xFF7F1D1D)
@@ -228,7 +229,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = AiraLightColors) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = Color(0xFFFAF8F5)
+                    color = Color(0xFFF4F6F8)
                 ) {
                     AiraScreen(triggerVoiceSeq = triggerSeqState.intValue)
                 }
@@ -1944,16 +1945,27 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 if (isListening) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = Color(0xFFDCFCE7),
-                        modifier = Modifier.padding(bottom = 10.dp)
+                        color = Color(0xFFE3EDF4),
+                        modifier = Modifier.padding(bottom = 12.dp)
                     ) {
-                        Text(
-                            text = "🎙️ మైక్ ఆన్ — వింటోంది",
-                            color = Color(0xFF15803D),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF4D8B55))
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = "వింటోంది",
+                                color = Color(0xFF242C35),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
                 AnimatedAiraOrb(
@@ -1983,47 +1995,40 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
 
                 Spacer(Modifier.height(14.dp))
 
-                Text(
-                    text = statusText,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color(0xFF44403C),
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                    maxLines = 2
-                )
-
-                if (subtitlesEnabled && chatMessages.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    val lastUser = chatMessages.lastOrNull { it.isUser }?.text
-                    val lastAi = chatMessages.lastOrNull { !it.isUser }?.text
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = Color.White,
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, Color(0xFFE7E2DA), RoundedCornerShape(18.dp))
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = Color.White,
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .fillMaxWidth(0.9f)
+                        .border(1.dp, Color(0xFFE6ECF1), RoundedCornerShape(24.dp))
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                            if (lastUser != null) {
-                                Text(
-                                    text = "మీరు: $lastUser",
-                                    fontSize = 13.sp,
-                                    color = Color(0xFF78716C),
-                                    maxLines = 2
-                                )
-                            }
-                            if (lastAi != null) {
-                                if (lastUser != null) Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = "Aira: $lastAi",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = Color(0xFF1C1917),
-                                    maxLines = 3
-                                )
-                            }
+                        val lastAi = if (subtitlesEnabled) chatMessages.lastOrNull { !it.isUser }?.text else null
+                        val mainDisplay = lastAi ?: statusText
+                        Text(
+                            text = mainDisplay,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 25.sp,
+                            color = Color(0xFF242C35),
+                            textAlign = TextAlign.Center,
+                            maxLines = 4
+                        )
+                        val lastUser = if (subtitlesEnabled) chatMessages.lastOrNull { it.isUser }?.text else null
+                        if (lastUser != null && lastAi != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "మీరు: $lastUser",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF64748B),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -2044,7 +2049,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     .height(56.dp)
                     .clip(RoundedCornerShape(28.dp))
                     .background(Color.White)
-                    .border(1.dp, Color(0xFFE2DDD5), RoundedCornerShape(28.dp))
+                    .border(1.dp, Color(0xFFE2E9EF), RoundedCornerShape(28.dp))
                     .padding(horizontal = 6.dp)
             ) {
                 IconButton(
@@ -2818,16 +2823,16 @@ private fun AnimatedAiraOrb(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
-    val infinite = rememberInfiniteTransition(label = "airaOrb")
+    val infinite = rememberInfiniteTransition(label = "airaMascot")
 
-    val breathScale by infinite.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 1.04f,
+    val floatOffset by infinite.animateFloat(
+        initialValue = -5f,
+        targetValue = 5f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "breath"
+        label = "float"
     )
 
     val smoothRms by animateFloatAsState(
@@ -2836,109 +2841,142 @@ private fun AnimatedAiraOrb(
         label = "rms"
     )
 
-    val swirlAngle by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "swirl"
-    )
-
-    val speakWave by infinite.animateFloat(
+    val speakBounce by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 340, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "speak"
     )
 
-    val targetTop = when (mood) {
-        UserMood.HAPPY -> Color(0xFFFDE047)
-        UserMood.SAD, UserMood.LONELY -> Color(0xFFFDBA74)
-        UserMood.CALM -> Color(0xFFFFC978)
-    }
-    val targetMid = when (mood) {
-        UserMood.HAPPY -> Color(0xFFFB923C)
-        UserMood.SAD, UserMood.LONELY -> Color(0xFFE879F9)
-        UserMood.CALM -> Color(0xFFFF885B)
-    }
-    val targetBot = when (mood) {
-        UserMood.HAPPY -> Color(0xFFF43F5E)
-        UserMood.SAD, UserMood.LONELY -> Color(0xFFA78BFA)
-        UserMood.CALM -> Color(0xFFE85D75)
-    }
-
-    val cTop by animateColorAsState(targetTop, tween(600), label = "cTop")
-    val cMid by animateColorAsState(targetMid, tween(600), label = "cMid")
-    val cBot by animateColorAsState(targetBot, tween(600), label = "cBot")
+    val blinkVal by infinite.animateFloat(
+        initialValue = 1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 3800
+                1f at 0
+                1f at 3450
+                0.15f at 3580
+                1f at 3720
+            },
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "blink"
+    )
 
     val activeScale = when (state) {
-        OrbState.IDLE -> breathScale
-        OrbState.LISTENING -> 1.0f + smoothRms * 0.16f
-        OrbState.THINKING -> 0.98f + (breathScale - 0.96f) * 0.8f
-        OrbState.SPEAKING -> 1.0f + speakWave * 0.12f
+        OrbState.IDLE -> 1.0f
+        OrbState.LISTENING -> 1.0f + smoothRms * 0.08f
+        OrbState.THINKING -> 0.98f
+        OrbState.SPEAKING -> 1.0f + speakBounce * 0.04f
     }
+
+    val topTint = when (mood) {
+        UserMood.HAPPY -> Color(0xFFE0F2FE)
+        UserMood.SAD, UserMood.LONELY -> Color(0xFFDCECFB)
+        UserMood.CALM -> Color(0xFFDDF0FD)
+    }
+    val bodyTint by animateColorAsState(topTint, tween(500), label = "bodyTint")
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(238.dp)
+            .size(220.dp)
             .clip(CircleShape)
             .clickable(enabled = enabled) { onClick() }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val maxR = size.minDimension / 2f
-            val baseOrbR = maxR * 0.68f * activeScale
+            val w = size.width
+            val h = size.height
+            val cx = w / 2f
+            val cy = h * 0.45f + (floatOffset * density)
 
-            val auraR = when (state) {
-                OrbState.LISTENING -> maxR * (0.76f + smoothRms * 0.24f)
-                OrbState.SPEAKING -> maxR * (0.78f + speakWave * 0.18f)
-                else -> maxR * (0.84f + (breathScale - 1f) * 0.4f)
-            }
-            drawCircle(
+            // Soft ground shadow
+            drawOval(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        cMid.copy(alpha = if (state == OrbState.IDLE) 0.26f else 0.42f),
-                        cTop.copy(alpha = 0.12f),
-                        Color.Transparent
-                    ),
-                    center = center,
-                    radius = auraR
+                    colors = listOf(Color(0x2264748B), Color.Transparent),
+                    center = Offset(cx, h * 0.86f),
+                    radius = w * 0.28f
                 ),
-                radius = auraR,
-                center = center
+                topLeft = Offset(cx - w * 0.24f, h * 0.81f),
+                size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.09f)
             )
 
-            val angleRad = if (state == OrbState.THINKING) (swirlAngle * PI / 180.0) else (PI / 4.0)
-            val dx = (cos(angleRad) * baseOrbR).toFloat()
-            val dy = (sin(angleRad) * baseOrbR).toFloat()
+            val bodyW = w * 0.56f * activeScale
+            val bodyH = h * 0.50f * activeScale
+            val armSway = if (state == OrbState.SPEAKING) (speakBounce - 0.5f) * 10f else (floatOffset * 0.8f)
 
-            drawCircle(
-                brush = Brush.linearGradient(
-                    colors = listOf(cTop, cMid, cBot),
-                    start = Offset(center.x - dx, center.y - dy),
-                    end = Offset(center.x + dx, center.y + dy)
-                ),
-                radius = baseOrbR,
-                center = center
+            // Left & right stubby arms
+            val armColor = Color(0xFFB5DCF6)
+            drawOval(
+                color = armColor,
+                topLeft = Offset(cx - bodyW * 0.58f, cy + bodyH * 0.05f + armSway),
+                size = androidx.compose.ui.geometry.Size(bodyW * 0.22f, bodyH * 0.24f)
+            )
+            drawOval(
+                color = armColor,
+                topLeft = Offset(cx + bodyW * 0.36f, cy + bodyH * 0.05f - armSway),
+                size = androidx.compose.ui.geometry.Size(bodyW * 0.22f, bodyH * 0.24f)
             )
 
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFFFFF7ED).copy(alpha = if (state == OrbState.SPEAKING) 0.85f else 0.7f),
-                        Color.Transparent
-                    ),
-                    center = Offset(center.x - baseOrbR * 0.28f, center.y - baseOrbR * 0.3f),
-                    radius = baseOrbR * 0.58f
+            // Main rounded blob body
+            val bodyLeft = cx - bodyW / 2f
+            val bodyTop = cy - bodyH / 2f
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(bodyTint, Color(0xFFB8DDF7), Color(0xFF9EC9EA)),
+                    startY = bodyTop,
+                    endY = bodyTop + bodyH
                 ),
-                radius = baseOrbR,
-                center = center
+                topLeft = Offset(bodyLeft, bodyTop),
+                size = androidx.compose.ui.geometry.Size(bodyW, bodyH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(bodyW * 0.46f, bodyH * 0.46f)
+            )
+
+            // Subtle soft highlight on forehead
+            drawOval(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.55f), Color.Transparent),
+                    center = Offset(cx - bodyW * 0.14f, bodyTop + bodyH * 0.22f),
+                    radius = bodyW * 0.28f
+                ),
+                topLeft = Offset(cx - bodyW * 0.34f, bodyTop + bodyH * 0.06f),
+                size = androidx.compose.ui.geometry.Size(bodyW * 0.45f, bodyH * 0.30f)
+            )
+
+            // Cute dark slate eyes (with blink)
+            val eyeColor = Color(0xFF243242)
+            val eyeW = bodyW * 0.11f
+            val eyeH = (bodyH * 0.14f) * blinkVal
+            val eyeY = cy - bodyH * 0.05f - eyeH / 2f
+            val eyeOffsetX = bodyW * 0.20f
+
+            drawOval(
+                color = eyeColor,
+                topLeft = Offset(cx - eyeOffsetX - eyeW / 2f, eyeY),
+                size = androidx.compose.ui.geometry.Size(eyeW, eyeH)
+            )
+            drawOval(
+                color = eyeColor,
+                topLeft = Offset(cx + eyeOffsetX - eyeW / 2f, eyeY),
+                size = androidx.compose.ui.geometry.Size(eyeW, eyeH)
+            )
+
+            // Cute smile (animates slightly when speaking)
+            val mouthY = cy + bodyH * 0.08f
+            val mouthW = bodyW * 0.18f
+            val mouthH = if (state == OrbState.SPEAKING) bodyH * (0.07f + speakBounce * 0.05f) else bodyH * 0.08f
+            drawArc(
+                color = eyeColor,
+                startAngle = 15f,
+                sweepAngle = 150f,
+                useCenter = false,
+                topLeft = Offset(cx - mouthW / 2f, mouthY - mouthH / 2f),
+                size = androidx.compose.ui.geometry.Size(mouthW, mouthH),
+                style = Stroke(width = 4.5f * density, cap = StrokeCap.Round)
             )
         }
     }
