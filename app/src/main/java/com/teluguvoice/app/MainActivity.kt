@@ -441,7 +441,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                     if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening && !isSpeaking && !isThinkingAi) {
                                         startListeningRef?.invoke()
                                     }
-                                }, 450L)
+                                }, 700L)
                             }
                         }
                     }
@@ -839,7 +839,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening && !isSpeaking && !isThinkingAi) {
                             startListeningRef?.invoke()
                         }
-                    }, 450L)
+                    }, 700L)
                 }
             }
 
@@ -3638,11 +3638,15 @@ private fun expandContactAliases(qKey: String): List<String> {
 }
 
 private fun findContacts(context: Context, query: String): List<ContactMatch> {
-    val results = mutableListOf<ContactMatch>()
+    val exactMatches = mutableListOf<ContactMatch>()
+    val wordMatches = mutableListOf<ContactMatch>()
+    val partialMatches = mutableListOf<ContactMatch>()
+
     val qLower = query.trim().lowercase()
     val qKey = normalizeContactKey(qLower)
-    if (qKey.isEmpty()) return results
+    if (qKey.isEmpty()) return emptyList()
     val aliases = expandContactAliases(qKey)
+
     val cursor = context.contentResolver.query(
         ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
         arrayOf(
@@ -3662,15 +3666,27 @@ private fun findContacts(context: Context, query: String): List<ContactMatch> {
             if (name.isEmpty() || phone.isEmpty()) continue
             val nameLower = name.lowercase()
             val nameKey = normalizeContactKey(nameLower)
-            val isMatch = nameLower.contains(qLower) || aliases.any { alias ->
-                nameKey.contains(alias) || (alias.length >= 3 && alias.contains(nameKey) && nameKey.length >= 3)
-            }
-            if (isMatch) {
-                if (results.none { it.phone == phone }) {
-                    results.add(ContactMatch(name, phone))
-                }
+            val wordKeys = nameLower.split(Regex("[\\s._-]+")).map { normalizeContactKey(it) }.filter { it.isNotEmpty() }
+
+            val isExact = nameLower == qLower || nameKey == qKey || aliases.any { it == nameKey }
+            val isWord = !isExact && wordKeys.any { wk -> aliases.any { it == wk } }
+            val isPartial = !isExact && !isWord && (
+                nameLower.contains(qLower) ||
+                    aliases.any { alias ->
+                        nameKey.contains(alias) || (alias.length >= 3 && alias.contains(nameKey) && nameKey.length >= 3)
+                    }
+                )
+
+            when {
+                isExact -> if (exactMatches.none { it.phone == phone }) exactMatches.add(ContactMatch(name, phone))
+                isWord -> if (wordMatches.none { it.phone == phone }) wordMatches.add(ContactMatch(name, phone))
+                isPartial -> if (partialMatches.none { it.phone == phone }) partialMatches.add(ContactMatch(name, phone))
             }
         }
     }
-    return results
+    return when {
+        exactMatches.isNotEmpty() -> exactMatches
+        wordMatches.isNotEmpty() -> wordMatches
+        else -> partialMatches
+    }
 }
