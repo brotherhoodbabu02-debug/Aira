@@ -1,4 +1,3 @@
-
 package com.teluguvoice.app
 
 sealed class VoiceCommand {
@@ -10,6 +9,8 @@ sealed class VoiceCommand {
     data class Alarm(val hour: Int, val minute: Int) : VoiceCommand()
     object ReadMessages : VoiceCommand()
     data class WhatsApp(val targetName: String, val messageText: String) : VoiceCommand()
+    data class OpenWhatsAppChat(val targetName: String) : VoiceCommand()
+    data class PrefillWhatsAppMessage(val messageText: String) : VoiceCommand()
     data class Call(val targetName: String) : VoiceCommand()
     data class PlaySong(val query: String) : VoiceCommand()
     data class OpenApp(val appQuery: String) : VoiceCommand()
@@ -24,6 +25,16 @@ object AiraPhrases {
             "$name (చివరి అంకెలు $last4) కి ఫోన్ చేయాలా అండీ? సరే అని చెప్పండి.",
             "$name ($last4) కి కాల్ కనెక్ట్ చేయనా? ఓకే అయితే సరే అనండి.",
             "$name (చివరి 4 అంకెలు $last4) కి కాల్ స్టార్ట్ చేయాలా? సరే లేదా వద్దు చెప్పండి."
+        )
+        return options.random()
+    }
+
+    fun whatsappAskToSend(name: String, msg: String): String {
+        val options = listOf(
+            "$name కి '$msg' పంపనా? సరే అని చెప్పండి.",
+            "$name కి '$msg' అని వాట్సాప్‌లో పంపమంటారా? సరే అనండి.",
+            "$name కి '$msg' మెసేజ్ పంపేయనా? ఓకే అయితే సరే చెప్పండి.",
+            "$name కి '$msg' పంపడానికి సరే అని చెప్పండి."
         )
         return options.random()
     }
@@ -174,6 +185,33 @@ object CommandHelper {
             val hour = (nums.getOrNull(0) ?: 7).coerceIn(0, 23)
             val minute = (nums.getOrNull(1) ?: 0).coerceIn(0, 59)
             return VoiceCommand.Alarm(hour, minute)
+        }
+
+        // 4B. Open specific WhatsApp chat ("Ravi chat open cheyyi" / "రవి చాట్ ఓపెన్ చెయ్యి")
+        if ((lower.contains("chat") || lower.contains("చాట్")) &&
+            (lower.contains("open") || lower.contains("ఓపెన్") || lower.contains("తెరువు"))
+        ) {
+            val target = text
+                .replace(Regex("(?i)(whatsapp|వాట్సాప్|వాట్స్అప్|chat|చాట్|open|ఓపెన్|తెరువు|చేయి|చెయ్యి|చేయండి|కి|కు)"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (target.isNotEmpty()) {
+                return VoiceCommand.OpenWhatsAppChat(target)
+            }
+        }
+
+        // 4C. Prefill message in active chat ("Repu kaluddam ani message pettu")
+        if ((lower.contains("message pettu") || lower.contains("మెసేజ్ పెట్టు") || lower.contains("మెసేజ్ టైప్") ||
+            (lower.contains("ani ") && (lower.contains("pettu") || lower.contains("పెట్టు"))) ||
+            (lower.contains("అని ") && lower.contains("పెట్టు"))) &&
+            !lower.contains("whatsapp") && !lower.contains("వాట్సాప్")
+        ) {
+            val msg = text
+                .replace(Regex("(?i)(అని|ani)?\\s*(మెసేజ్|message)?\\s*(పెట్టు|pettu|టైప్ చేయి|టైప్ చెయ్యి|type cheyyi)$"), "")
+                .trim()
+            if (msg.isNotEmpty()) {
+                return VoiceCommand.PrefillWhatsAppMessage(msg)
+            }
         }
 
         // 5. WhatsApp message
