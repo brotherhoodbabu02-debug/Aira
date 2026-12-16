@@ -15,6 +15,9 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -272,6 +275,9 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     }
     var mediaButtonEnabled by remember {
         mutableStateOf(prefs.getBoolean("media_button_trigger_enabled", false))
+    }
+    var floatingMicModeEnabled by remember {
+        mutableStateOf(prefs.getBoolean("floating_mic_mode", false))
     }
 
     var statusText by remember { mutableStateOf("మాట్లాడటానికి గోళం నొక్కండి") }
@@ -1797,6 +1803,12 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 prefs.edit().putBoolean("always_listening_wake", false).apply()
             }
         }
+        val floatingMicStoppedReceiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                floatingMicModeEnabled = false
+                prefs.edit().putBoolean("floating_mic_mode", false).apply()
+            }
+        }
         ContextCompat.registerReceiver(
             context,
             stopReceiver,
@@ -1815,12 +1827,31 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             IntentFilter(WakeWordService.ACTION_WAKE_SERVICE_STOPPED),
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+        ContextCompat.registerReceiver(
+            context,
+            floatingMicStoppedReceiver,
+            IntentFilter(FloatingMicService.ACTION_FLOATING_MIC_STOPPED),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        val lifecycleOwner = context as? LifecycleOwner
+        val resumeObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && floatingMicModeEnabled) {
+                val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                val hasOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)
+                if (hasMic && hasOverlay) {
+                    try { FloatingMicService.start(context) } catch (_: Exception) { }
+                }
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(resumeObserver)
         onDispose {
             liveVoiceActive = false
             handsFreeActive = false
             try { context.unregisterReceiver(stopReceiver) } catch (_: Exception) { }
             try { context.unregisterReceiver(wakeDetectedReceiver) } catch (_: Exception) { }
             try { context.unregisterReceiver(wakeStoppedReceiver) } catch (_: Exception) { }
+            try { context.unregisterReceiver(floatingMicStoppedReceiver) } catch (_: Exception) { }
+            try { lifecycleOwner?.lifecycle?.removeObserver(resumeObserver) } catch (_: Exception) { }
             if (micServiceStarted) {
                 try { HandsFreeMicService.stop(context) } catch (_: Exception) { }
             }
@@ -2570,6 +2601,48 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                     alwaysListeningEnabled = false
                                     prefs.edit().putBoolean("always_listening_wake", false).apply()
                                     try { WakeWordService.stop(context) } catch (_: Exception) { }
+                                }
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🎙️ WhatsApp ఫ్లోటింగ్ మైక్ (Optional)")
+                        Switch(
+                            checked = floatingMicModeEnabled,
+                            onCheckedChange = { enable ->
+                                if (enable) {
+                                    val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                    if (!hasMic) {
+                                        showSettingsDialog = false
+                                        floatingMicModeEnabled = true
+                                        prefs.edit().putBoolean("floating_mic_mode", true).apply()
+                                        showMicConsent = true
+                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+                                        floatingMicModeEnabled = true
+                                        prefs.edit().putBoolean("floating_mic_mode", true).apply()
+                                        showSettingsDialog = false
+                                        speak("దయచేసి Display over other apps అనుమతి ఇవ్వండి.", addToChat = true)
+                                        try {
+                                            context.startActivity(
+                                                Intent(
+                                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                                    Uri.parse("package:${context.packageName}")
+                                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        } catch (_: Exception) { }
+                                    } else {
+                                        floatingMicModeEnabled = true
+                                        prefs.edit().putBoolean("floating_mic_mode", true).apply()
+                                        try { FloatingMicService.start(context) } catch (_: Exception) { }
+                                    }
+                                } else {
+                                    floatingMicModeEnabled = false
+                                    prefs.edit().putBoolean("floating_mic_mode", false).apply()
+                                    FloatingMicService.stop(context)
                                 }
                             }
                         )
