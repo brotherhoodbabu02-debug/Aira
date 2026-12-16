@@ -1,4 +1,3 @@
-
 package com.teluguvoice.app
 
 import android.Manifest
@@ -41,6 +40,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -2094,7 +2097,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         },
                         modifier = Modifier.size(44.dp)
                     ) {
-                        Icon(Icons.Default.Send, contentDescription = "Send", tint = Color(0xFFE86A33))
+                        Icon(Icons.Default.Send, contentDescription = "Send", tint = Color(0xFF7AA7C7))
                     }
                 }
             }
@@ -2107,7 +2110,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     .background(
                         when {
                             isMuted -> Color(0xFFFEE2E2)
-                            isListening || handsFreeActive || liveVoiceActive -> Color(0xFFFFEDE3)
+                            isListening || handsFreeActive || liveVoiceActive -> Color(0xFFE3EDF4)
                             else -> Color.White
                         }
                     )
@@ -2115,8 +2118,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         width = 1.5.dp,
                         color = when {
                             isMuted -> Color(0xFFDC2626)
-                            isListening || handsFreeActive || liveVoiceActive -> Color(0xFFE86A33)
-                            else -> Color(0xFFE2DDD5)
+                            isListening || handsFreeActive || liveVoiceActive -> Color(0xFF7AA7C7)
+                            else -> Color(0xFFE2E9EF)
                         },
                         shape = CircleShape
                     )
@@ -2145,7 +2148,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             ) {
                 MicIcon(
                     muted = isMuted,
-                    tint = if (isMuted) Color(0xFFDC2626) else if (handsFreeActive || liveVoiceActive) Color(0xFFE86A33) else Color(0xFF44403C),
+                    tint = if (isMuted) Color(0xFFDC2626) else if (handsFreeActive || liveVoiceActive) Color(0xFF7AA7C7) else Color(0xFF44403C),
                     modifier = Modifier.size(26.dp)
                 )
             }
@@ -2182,7 +2185,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (voicePreviewStatus.isNotEmpty()) {
-                        Text(voicePreviewStatus, fontSize = 12.sp, color = Color(0xFFE86A33))
+                        Text(voicePreviewStatus, fontSize = 12.sp, color = Color(0xFF7AA7C7))
                     }
                     AIRA_VOICE_OPTIONS.forEach { opt ->
                         val isSelected = selectedVoiceName == opt.id
@@ -2190,10 +2193,10 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (isSelected) Color(0xFFFFEDE3) else Color(0xFFF3EFEA))
+                                .background(if (isSelected) Color(0xFFE3EDF4) else Color(0xFFF3EFEA))
                                 .border(
                                     width = 1.dp,
-                                    color = if (isSelected) Color(0xFFE86A33) else Color(0xFFE2DDD5),
+                                    color = if (isSelected) Color(0xFF7AA7C7) else Color(0xFFE2E9EF),
                                     shape = RoundedCornerShape(14.dp)
                                 )
                                 .clickable {
@@ -2284,7 +2287,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(voiceTestStatus, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFFE86A33))
+                    Text(voiceTestStatus, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFF7AA7C7))
                     Text("ఈ 5 వాక్యాలు ప్రతి వాయిస్‌లో వినిపించబడతాయి:", fontSize = 12.sp, color = Color(0xFF78716C))
                     sampleSentences.forEachIndexed { idx, s ->
                         Text("${idx + 1}. $s", fontSize = 12.sp)
@@ -2851,134 +2854,45 @@ private fun AnimatedAiraOrb(
         label = "speak"
     )
 
-    val blinkVal by infinite.animateFloat(
-        initialValue = 1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = 3800
-                1f at 0
-                1f at 3450
-                0.15f at 3580
-                1f at 3720
-            },
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "blink"
-    )
-
     val activeScale = when (state) {
         OrbState.IDLE -> 1.0f
         OrbState.LISTENING -> 1.0f + smoothRms * 0.08f
         OrbState.THINKING -> 0.98f
-        OrbState.SPEAKING -> 1.0f + speakBounce * 0.04f
+        OrbState.SPEAKING -> 1.0f + speakBounce * 0.045f
     }
-
-    val topTint = when (mood) {
-        UserMood.HAPPY -> Color(0xFFE0F2FE)
-        UserMood.SAD, UserMood.LONELY -> Color(0xFFDCECFB)
-        UserMood.CALM -> Color(0xFFDDF0FD)
-    }
-    val bodyTint by animateColorAsState(topTint, tween(500), label = "bodyTint")
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(220.dp)
-            .clip(CircleShape)
+            .size(230.dp)
             .clickable(enabled = enabled) { onClick() }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val cx = w / 2f
-            val cy = h * 0.45f + (floatOffset * density)
-
-            // Soft ground shadow
             drawOval(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0x2264748B), Color.Transparent),
-                    center = Offset(cx, h * 0.86f),
-                    radius = w * 0.28f
+                    colors = listOf(Color(0x2864748B), Color.Transparent),
+                    center = Offset(w / 2f, h * 0.87f),
+                    radius = w * 0.26f
                 ),
-                topLeft = Offset(cx - w * 0.24f, h * 0.81f),
-                size = androidx.compose.ui.geometry.Size(w * 0.48f, h * 0.09f)
-            )
-
-            val bodyW = w * 0.56f * activeScale
-            val bodyH = h * 0.50f * activeScale
-            val armSway = if (state == OrbState.SPEAKING) (speakBounce - 0.5f) * 10f else (floatOffset * 0.8f)
-
-            // Left & right stubby arms
-            val armColor = Color(0xFFB5DCF6)
-            drawOval(
-                color = armColor,
-                topLeft = Offset(cx - bodyW * 0.58f, cy + bodyH * 0.05f + armSway),
-                size = androidx.compose.ui.geometry.Size(bodyW * 0.22f, bodyH * 0.24f)
-            )
-            drawOval(
-                color = armColor,
-                topLeft = Offset(cx + bodyW * 0.36f, cy + bodyH * 0.05f - armSway),
-                size = androidx.compose.ui.geometry.Size(bodyW * 0.22f, bodyH * 0.24f)
-            )
-
-            // Main rounded blob body
-            val bodyLeft = cx - bodyW / 2f
-            val bodyTop = cy - bodyH / 2f
-            drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(bodyTint, Color(0xFFB8DDF7), Color(0xFF9EC9EA)),
-                    startY = bodyTop,
-                    endY = bodyTop + bodyH
-                ),
-                topLeft = Offset(bodyLeft, bodyTop),
-                size = androidx.compose.ui.geometry.Size(bodyW, bodyH),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(bodyW * 0.46f, bodyH * 0.46f)
-            )
-
-            // Subtle soft highlight on forehead
-            drawOval(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.55f), Color.Transparent),
-                    center = Offset(cx - bodyW * 0.14f, bodyTop + bodyH * 0.22f),
-                    radius = bodyW * 0.28f
-                ),
-                topLeft = Offset(cx - bodyW * 0.34f, bodyTop + bodyH * 0.06f),
-                size = androidx.compose.ui.geometry.Size(bodyW * 0.45f, bodyH * 0.30f)
-            )
-
-            // Cute dark slate eyes (with blink)
-            val eyeColor = Color(0xFF243242)
-            val eyeW = bodyW * 0.11f
-            val eyeH = (bodyH * 0.14f) * blinkVal
-            val eyeY = cy - bodyH * 0.05f - eyeH / 2f
-            val eyeOffsetX = bodyW * 0.20f
-
-            drawOval(
-                color = eyeColor,
-                topLeft = Offset(cx - eyeOffsetX - eyeW / 2f, eyeY),
-                size = androidx.compose.ui.geometry.Size(eyeW, eyeH)
-            )
-            drawOval(
-                color = eyeColor,
-                topLeft = Offset(cx + eyeOffsetX - eyeW / 2f, eyeY),
-                size = androidx.compose.ui.geometry.Size(eyeW, eyeH)
-            )
-
-            // Cute smile (animates slightly when speaking)
-            val mouthY = cy + bodyH * 0.08f
-            val mouthW = bodyW * 0.18f
-            val mouthH = if (state == OrbState.SPEAKING) bodyH * (0.07f + speakBounce * 0.05f) else bodyH * 0.08f
-            drawArc(
-                color = eyeColor,
-                startAngle = 15f,
-                sweepAngle = 150f,
-                useCenter = false,
-                topLeft = Offset(cx - mouthW / 2f, mouthY - mouthH / 2f),
-                size = androidx.compose.ui.geometry.Size(mouthW, mouthH),
-                style = Stroke(width = 4.5f * density, cap = StrokeCap.Round)
+                topLeft = Offset(w * 0.28f, h * 0.82f),
+                size = androidx.compose.ui.geometry.Size(w * 0.44f, h * 0.09f)
             )
         }
+
+        Image(
+            painter = painterResource(id = R.drawable.mascot_aira),
+            contentDescription = "Aira Mascot",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(205.dp)
+                .graphicsLayer {
+                    translationY = floatOffset * density
+                    scaleX = activeScale
+                    scaleY = activeScale
+                }
+        )
     }
 }
 
