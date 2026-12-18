@@ -1244,7 +1244,14 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     val last4 = c.phone.filter { it.isDigit() }.takeLast(4)
                     pendingAction = PendingAction.MakeCall(c)
                     pendingPrompt = AiraPhrases.callConfirm(c.name, last4)
-                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "awaiting_user_voice_confirmation").put("note", "Ask user to say Sare or Vaddu. Do NOT say the call is already placed."))
+                    liveManager.sendToolResponse(
+                        callId,
+                        name,
+                        JSONObject()
+                            .put("status", "awaiting_user_voice_confirmation")
+                            .put("speak_exact", pendingPrompt)
+                            .put("instruction", "Immediately ask the user in Telugu: '$pendingPrompt'. Do NOT say the call is placed yet.")
+                    )
                 } else if (matches.size > 1) {
                     disambiguationCommand = null
                     disambiguationLiveType = AllowedCommand.CALL_CONTACT
@@ -1253,6 +1260,58 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "multiple_contacts_found_on_screen"))
                 } else {
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "contact_not_found"))
+                }
+            }
+            "open_whatsapp_chat" -> {
+                val target = args.optString("contact_name", "").trim()
+                if (AiraSafety.isPhoneLocked(context)) {
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "phone_locked"))
+                    return@post
+                }
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+                    contactsPermissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "permission_needed"))
+                    return@post
+                }
+                val matches = findContacts(context, target)
+                when {
+                    matches.size == 1 -> {
+                        val c = matches.first()
+                        activeWhatsAppContact = c
+                        waitingForWhatsAppContact = false
+                        waitingForWhatsAppMessage = true
+                        waFlowUpdatedAtMs = System.currentTimeMillis()
+                        val digits = c.phone.filter { it.isDigit() }
+                        val formatted = if (digits.length == 10) "91$digits" else digits
+                        val waUrl = "https:" + "//" + "wa.me/$formatted"
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+                        AiraSafety.logActivity("${c.name} వాట్సాప్ చాట్ ఓపెన్ చేశాను")
+                        liveManager.sendToolResponse(
+                            callId,
+                            name,
+                            JSONObject()
+                                .put("status", "opened_whatsapp_chat")
+                                .put("contact_name", c.name)
+                                .put("instruction", "Tell user in Telugu: '${c.name} వాట్సాప్ చాట్ ఓపెన్ చేశాను. ఏం మెసేజ్ పెట్టాలో చెప్పండి.'")
+                        )
+                    }
+                    matches.size > 1 -> {
+                        disambiguationCommand = null
+                        disambiguationLiveType = AllowedCommand.SEND_WHATSAPP
+                        disambiguationLiveMsg = ""
+                        disambiguationContacts = matches.take(4)
+                        waFlowUpdatedAtMs = System.currentTimeMillis()
+                        liveManager.sendToolResponse(
+                            callId,
+                            name,
+                            JSONObject()
+                                .put("status", "multiple_contacts_found_on_screen")
+                                .put("instruction", "Multiple contacts matched. Ask user to pick one from the screen.")
+                        )
+                    }
+                    else -> {
+                        liveManager.sendToolResponse(callId, name, JSONObject().put("status", "contact_not_found"))
+                    }
                 }
             }
             "send_whatsapp" -> {
@@ -1268,8 +1327,15 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     val c = matches.first()
                     val last4 = c.phone.filter { it.isDigit() }.takeLast(4)
                     pendingAction = PendingAction.SendWhatsApp(c, msg)
-                    pendingPrompt = "${c.name} ($last4) కి వాట్సాప్‌లో '$msg' పంపాలా? సరే అని చెప్పండి."
-                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "awaiting_user_voice_confirmation"))
+                    pendingPrompt = "${c.name} ($last4) కి వాట్సాప్‌లో '$msg' పెట్టాలా? సరే అని చెప్పండి."
+                    liveManager.sendToolResponse(
+                        callId,
+                        name,
+                        JSONObject()
+                            .put("status", "awaiting_user_voice_confirmation")
+                            .put("speak_exact", pendingPrompt)
+                            .put("instruction", "Ask user in Telugu: '$pendingPrompt'. App will prefill only and user taps Send.")
+                    )
                 } else if (matches.size > 1) {
                     disambiguationCommand = null
                     disambiguationLiveType = AllowedCommand.SEND_WHATSAPP
