@@ -1346,6 +1346,30 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "contact_not_found"))
                 }
             }
+            "screen_action" -> {
+                val action = args.optString("action", "").trim()
+                val target = args.optString("target", "").trim()
+                val svc = AiraPointerService.instance
+                if (svc == null) {
+                    liveManager.sendToolResponse(
+                        callId,
+                        name,
+                        JSONObject()
+                            .put("status", "accessibility_disabled")
+                            .put("instruction", "Tell user in Telugu: 'దయచేసి Settings లో Aira Screen Control (Accessibility) ఆన్ చేయండి.'")
+                    )
+                } else {
+                    val (ok, replyMsg) = svc.executeAction(action, target)
+                    if (ok) AiraSafety.logActivity("Pointer: $action $target".trim())
+                    liveManager.sendToolResponse(
+                        callId,
+                        name,
+                        JSONObject()
+                            .put("status", if (ok) "ok" else "failed")
+                            .put("instruction", "Tell user in Telugu briefly: '$replyMsg'")
+                    )
+                }
+            }
             else -> {
                 liveManager.sendToolResponse(callId, name, JSONObject().put("status", "rejected_untrusted_function"))
             }
@@ -2747,6 +2771,19 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("🎵 వాయిస్ ఎంచుకోండి ($selectedVoiceName)") }
+
+                    OutlinedButton(
+                        onClick = {
+                            showSettingsDialog = false
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } catch (_: Exception) { }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val onOff = if (AiraPointerService.instance != null) "ON" else "OFF"
+                        Text("👆 స్క్రీన్ కంట్రోల్ పాయింటర్ ($onOff)")
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
