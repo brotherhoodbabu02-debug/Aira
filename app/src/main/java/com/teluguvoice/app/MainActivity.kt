@@ -521,12 +521,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     }
 
     fun playFillerSound() {
-        if (!ttsReady) return
-        val fillers = listOf("హమ్మ్...", "సరే...")
-        val chosen = fillers[(System.currentTimeMillis() % fillers.size).toInt()]
-        tts.setSpeechRate(0.98f)
-        tts.setPitch(1.10f)
-        tts.speak(chosen, TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
+        // Disabled robotic Android TTS filler sound so Despina voice stays clean
+        return
     }
 
     fun playPcmBytes(pcmBytes: ByteArray) {
@@ -669,10 +665,9 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         var slowNotified = false
         val slowFallbackJob = scope.launch {
             delay(3000L)
-            if (isThinkingAi && !firstSentenceSpoken && ttsReady) {
+            if (isThinkingAi && !firstSentenceSpoken) {
                 slowNotified = true
-                applyMoodTts(detectedMood)
-                tts.speak("నెట్‌వర్క్ కొంచెం స్లోగా ఉంది, ఒక్క క్షణం...", TextToSpeech.QUEUE_FLUSH, null, "aira_filler")
+                statusText = "నెట్‌వర్క్ కొంచెం స్లోగా ఉంది, ఒక్క క్షణం..."
             }
         }
 
