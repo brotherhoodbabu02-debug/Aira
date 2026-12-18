@@ -220,19 +220,23 @@ class AiraPointerService : AccessibilityService() {
         val w = dm.widthPixels.toFloat()
         val h = dm.heightPixels.toFloat()
         val (x1, y1, x2, y2) = when (direction) {
-            "up" -> listOf(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.78f)
-            "left" -> listOf(w * 0.80f, h * 0.5f, w * 0.20f, h * 0.5f)
-            "right" -> listOf(w * 0.20f, h * 0.5f, w * 0.80f, h * 0.5f)
-            else -> listOf(w * 0.5f, h * 0.76f, w * 0.5f, h * 0.26f)
+            "up" -> listOf(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.78f)
+            "left" -> listOf(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f)
+            "right" -> listOf(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f)
+            else -> listOf(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.22f)
         }
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 280L))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 380L))
             .build()
-        return dispatchGesture(gesture, null, null)
+        val dispatched = dispatchGesture(gesture, null, null)
+        if (!dispatched) {
+            AiraSafety.logActivity("Scroll dispatch failed ($direction)")
+        }
+        return dispatched
     }
 
     private fun showPointerPulse(x: Float, y: Float) {
