@@ -37,6 +37,7 @@ import android.util.Log
 import java.util.Calendar
 import java.util.TimeZone
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -981,6 +982,37 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { }
 
+    val allCorePermissionsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micGranted) {
+            speak("అవసరమైన permissions అన్నీ తీసుకున్నాను. ఇప్పుడు ఏదైనా చెప్పండి!", addToChat = true)
+        } else {
+            speak("మైక్ అనుమతి లేకపోతే నేను వినలేను.", addToChat = true)
+        }
+    }
+
+    fun requestAllCorePermissionsUpfront() {
+        val perms = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.CALL_PHONE
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            allCorePermissionsLauncher.launch(missing.toTypedArray())
+        } else {
+            speak("అన్ని core permissions ఇప్పటికే ఆన్‌లో ఉన్నాయి.", addToChat = true)
+        }
+    }
+
     fun resetWaFlowState() {
         activeWhatsAppContact = null
         waitingForWhatsAppContact = false
@@ -1617,6 +1649,25 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         }
         disambiguationContacts = emptyList()
 
+        val localScreenAction = when {
+            listOf("scroll down", "కిందికి స్క్రోల్", "కిందకి స్క్రోల్", "కిందకు స్క్రోల్", "కిందికి").any { lower.contains(it) } && lower.length <= 28 -> "scroll_down"
+            listOf("scroll up", "పైకి స్క్రోల్", "పైకు స్క్రోల్").any { lower.contains(it) } -> "scroll_up"
+            listOf("scroll left", "ఎడమవైపు స్క్రోల్").any { lower.contains(it) } -> "scroll_left"
+            listOf("scroll right", "కుడివైపు స్క్రోల్").any { lower.contains(it) } -> "scroll_right"
+            listOf("go back", "వెనక్కి వెళ్ళు", "బ్యాక్ వెళ్ళు").any { lower.contains(it) } -> "back"
+            else -> null
+        }
+        if (localScreenAction != null) {
+            val svc = AiraPointerService.instance
+            if (svc == null) {
+                speak("ముందు Settings లో Aira Screen Control (Accessibility) ఆన్ చేయండి.", addToChat = true)
+            } else {
+                val (_, replyMsg) = svc.executeAction(localScreenAction, "")
+                speak(replyMsg, addToChat = true)
+            }
+            return
+        }
+
         val hasOpenWord = listOf("open", "ఓపెన్", "తెరువు", "launch", "స్టార్ట్").any { lower.contains(it) }
         val waAppVariants = listOf(
             "whatsapp", "వాట్సాప్", "వాట్సప్", "వాట్స్అప్", "వాట్సఅప్",
@@ -1969,6 +2020,10 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             speechRecognizer.destroy()
             tts.shutdown()
         }
+    }
+
+    BackHandler(enabled = liveVoiceActive || handsFreeActive) {
+        (context as? ComponentActivity)?.moveTaskToBack(true)
     }
 
     val orbState = when {
@@ -2785,6 +2840,16 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         Text("👆 స్క్రీన్ కంట్రోల్ పాయింటర్ ($onOff)")
                     }
 
+                    OutlinedButton(
+                        onClick = {
+                            showSettingsDialog = false
+                            requestAllCorePermissionsUpfront()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("🔐 అన్ని Permissions ఒకేసారి ఇవ్వండి")
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2917,7 +2982,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             confirmButton = {
                 Button(onClick = {
                     showMicConsent = false
-                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    requestAllCorePermissionsUpfront()
                 }) { Text("సరే") }
             },
             dismissButton = {
@@ -3678,6 +3743,7 @@ private fun openAppSafely(
             for (pkg in pkgs) {
                 val direct = pm.getLaunchIntentForPackage(pkg)
                 if (direct != null) {
+                    direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     context.startActivity(direct)
                     AiraSafety.logActivity("$key ఓపెన్ చేశాను")
                     speak("$key ఓపెన్ చేస్తున్నాను.")
