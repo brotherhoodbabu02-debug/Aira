@@ -521,11 +521,6 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         }
     }
 
-    fun playFillerSound() {
-        // Disabled robotic Android TTS filler sound so Despina voice stays clean
-        return
-    }
-
     fun playPcmBytes(pcmBytes: ByteArray) {
         val track = AudioTrack.Builder()
             .setAudioAttributes(
@@ -660,7 +655,6 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         isThinkingAi = true
         firstAudioLogged = false
         statusText = "ఆలోచిస్తున్నాను..."
-        playFillerSound()
 
         var firstSentenceSpoken = false
         var slowNotified = false
@@ -1316,7 +1310,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         val digits = c.phone.filter { it.isDigit() }
                         val formatted = if (digits.length == 10) "91$digits" else digits
                         val waUrl = "https:" + "//" + "wa.me/$formatted"
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+                        openWhatsAppUri(context, waUrl)
                         AiraSafety.logActivity("${c.name} వాట్సాప్ చాట్ ఓపెన్ చేశాను")
                         liveManager.sendToolResponse(
                             callId,
@@ -1641,7 +1635,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     waitingForWhatsAppMessage = true
                     waFlowUpdatedAtMs = System.currentTimeMillis()
                     val waUrl = "https:" + "//" + "wa.me/$formatted"
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+                    openWhatsAppUri(context, waUrl)
                     speak("${chosen.name} చాట్ ఓపెన్ చేశాను. ఏం మెసేజ్ పెట్టాలో చెప్పండి.", addToChat = true)
                 }
                 return
@@ -1717,7 +1711,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     val digits = c.phone.filter { it.isDigit() }
                     val formatted = if (digits.length == 10) "91$digits" else digits
                     val waUrl = "https:" + "//" + "wa.me/$formatted"
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+                    openWhatsAppUri(context, waUrl)
                     AiraSafety.logActivity("${c.name} వాట్సాప్ చాట్ ఓపెన్ చేశాను")
                     speak("${c.name} వాట్సాప్ చాట్ ఓపెన్ చేశాను. ఏం మెసేజ్ పెట్టాలో చెప్పండి.", addToChat = true)
                 }
@@ -1749,7 +1743,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             val digits = c.phone.filter { it.isDigit() }
             val formatted = if (digits.length == 10) "91$digits" else digits
             val waUrl = "https:" + "//" + "wa.me/$formatted?text=${Uri.encode(cleanMsg)}"
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(waUrl)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+            openWhatsAppUri(context, waUrl)
             waitingForWhatsAppMessage = false
             waFlowUpdatedAtMs = System.currentTimeMillis()
             AiraSafety.logActivity("${c.name} వాట్సాప్ మెసేజ్ సిద్ధం చేశాను")
@@ -3581,7 +3575,7 @@ private fun executePendingAction(
             val digits = action.contact.phone.filter { it.isDigit() }
             val formatted = if (digits.length == 10) "91$digits" else digits
             val url = "https:" + "//" + "wa.me/$formatted?text=${Uri.encode(action.message)}"
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+            openWhatsAppUri(context, url)
             AiraSafety.logActivity("${action.contact.name} వాట్సాప్ మెసేజ్ సిద్ధం చేశాను")
             speak("మెసేజ్ రెడీ, మీరు సెండ్ నొక్కండి.", false)
         }
@@ -3689,6 +3683,28 @@ private fun toggleTorch(context: Context, turnOn: Boolean, speak: (String) -> Un
         speak(AiraPhrases.torchToggled(turnOn))
     } catch (_: Exception) {
         speak("టార్చ్ ఆన్ కాలేదు.")
+    }
+}
+
+private fun openWhatsAppUri(context: Context, waUrl: String): Boolean {
+    val uri = Uri.parse(waUrl)
+    val packages = listOf("com.whatsapp", "com.whatsapp.w4b")
+    for (pkg in packages) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                setPackage(pkg)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            return true
+        } catch (_: Exception) { }
+    }
+    return try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+        true
+    } catch (_: Exception) {
+        AiraSafety.logActivity("WhatsApp చాట్ లింక్ ఓపెన్ కాలేదు")
+        false
     }
 }
 
