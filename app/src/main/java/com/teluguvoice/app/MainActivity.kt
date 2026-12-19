@@ -390,6 +390,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     var waitingForWhatsAppContact by remember { mutableStateOf(false) }
     var waitingForWhatsAppMessage by remember { mutableStateOf(false) }
     var waFlowUpdatedAtMs by remember { mutableLongStateOf(0L) }
+    var lastLiveToolKey by remember { mutableStateOf("") }
+    var lastLiveToolTimeMs by remember { mutableLongStateOf(0L) }
 
     var ttsReady by remember { mutableStateOf(false) }
     var teluguVoices by remember { mutableStateOf<List<Voice>>(emptyList()) }
@@ -1212,6 +1214,18 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
 
     fun handleLiveToolCall(callId: String, name: String, args: JSONObject) {
         mainHandler.post {
+        val dedupeKey = "$name:${args.toString()}"
+        val nowMs = System.currentTimeMillis()
+        if (name in listOf("open_app", "screen_action", "open_whatsapp_chat") &&
+            dedupeKey == lastLiveToolKey &&
+            (nowMs - lastLiveToolTimeMs) < 3_000L
+        ) {
+            liveManager.sendToolResponse(callId, name, JSONObject().put("status", "already_executed_recently"))
+            return@post
+        }
+        lastLiveToolKey = dedupeKey
+        lastLiveToolTimeMs = nowMs
+
         when (name) {
             "toggle_torch" -> {
                 val turnOn = args.optBoolean("turn_on", true)
@@ -3686,26 +3700,38 @@ private fun toggleTorch(context: Context, turnOn: Boolean, speak: (String) -> Un
     }
 }
 
+private fun startIntentViaServiceOrContext(context: Context, intent: Intent): Boolean {
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val svc = AiraPointerService.instance
+    if (svc != null && svc.launchIntentSafely(intent)) {
+        return true
+    }
+    return try {
+        context.startActivity(intent)
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
 private fun openWhatsAppUri(context: Context, waUrl: String): Boolean {
     val uri = Uri.parse(waUrl)
     val packages = listOf("com.whatsapp", "com.whatsapp.w4b")
     for (pkg in packages) {
-        try {
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                setPackage(pkg)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
+        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage(pkg)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (startIntentViaServiceOrContext(context, intent)) {
             return true
-        } catch (_: Exception) { }
+        }
     }
-    return try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
-        true
-    } catch (_: Exception) {
+    val fallback = Intent(Intent.ACTION_VIEW, uri).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+    val ok = startIntentViaServiceOrContext(context, fallback)
+    if (!ok) {
         AiraSafety.logActivity("WhatsApp చాట్ లింక్ ఓపెన్ కాలేదు")
-        false
     }
+    return ok
 }
 
 private fun openAppSafely(
@@ -3759,11 +3785,12 @@ private fun openAppSafely(
             for (pkg in pkgs) {
                 val direct = pm.getLaunchIntentForPackage(pkg)
                 if (direct != null) {
-                    direct.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(direct)
-                    AiraSafety.logActivity("$key ఓపెన్ చేశాను")
-                    speak("$key ఓపెన్ చేస్తున్నాను.")
-                    return
+                    val launched = startIntentViaServiceOrContext(context, direct)
+                    if (launched) {
+                        AiraSafety.logActivity("$key ఓపెన్ చేశాను")
+                        speak("$key ఓపెన్ చేస్తున్నాను.")
+                        return
+                    }
                 }
                 try {
                     val fallbackIntent = Intent(Intent.ACTION_MAIN).apply {
