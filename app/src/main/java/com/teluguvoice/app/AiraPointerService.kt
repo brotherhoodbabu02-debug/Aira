@@ -52,6 +52,16 @@ class AiraPointerService : AccessibilityService() {
         super.onDestroy()
     }
 
+    fun launchIntentSafely(intent: android.content.Intent): Boolean {
+        return try {
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun isCurrentAppBlocked(): Boolean {
         val pkg = rootInActiveWindow?.packageName?.toString().orEmpty().lowercase()
         if (pkg.isEmpty()) return false
@@ -214,66 +224,31 @@ class AiraPointerService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 
-    private fun findScrollableNode(root: AccessibilityNodeInfo?, forward: Boolean): AccessibilityNodeInfo? {
-        if (root == null) return null
-        val actionId = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-        val stack = ArrayDeque<AccessibilityNodeInfo>()
-        stack.addLast(root)
-        var bestNode: AccessibilityNodeInfo? = null
-        var bestArea = 0
-        var visited = 0
-        while (stack.isNotEmpty() && visited < 400) {
-            val node = stack.removeLast()
-            visited++
-            val supportsAction = node.actionList?.any { it.id == actionId } == true
-            if (node.isScrollable && supportsAction) {
-                val rect = Rect()
-                node.getBoundsInScreen(rect)
-                val area = rect.width() * rect.height()
-                if (area > bestArea) {
-                    bestArea = area
-                    bestNode = node
-                }
-            }
-            for (i in 0 until node.childCount) {
-                val child = node.getChild(i)
-                if (child != null) stack.addLast(child)
-            }
-        }
-        return bestNode
-    }
-
     private fun performSwipe(direction: String): Boolean {
-        val forward = direction == "down" || direction == "right"
-        val scrollNode = findScrollableNode(rootInActiveWindow, forward)
-        if (scrollNode != null) {
-            val actionId = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
-            val scrolled = scrollNode.performAction(actionId)
-            if (scrolled) {
-                return true
-            }
-        }
-
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         val dm = resources.displayMetrics
         val w = dm.widthPixels.toFloat()
         val h = dm.heightPixels.toFloat()
         val (x1, y1, x2, y2) = when (direction) {
             "up" -> listOf(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.78f)
-            "left" -> listOf(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f)
-            "right" -> listOf(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f)
+            "left" -> listOf(w * 0.85f, h * 0.5f, w * 0.15f, h * 0.5f)
+            "right" -> listOf(w * 0.15f, h * 0.5f, w * 0.85f, h * 0.5f)
             else -> listOf(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.22f)
         }
+        showPointerPulse(x1, y1)
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 380L))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 350L))
             .build()
         val callback = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                showPointerPulse(x2, y2)
+            }
             override fun onCancelled(gestureDescription: GestureDescription?) {
-                AiraSafety.logActivity("Scroll gesture cancelled ($direction)")
+                AiraSafety.logActivity("Scroll cancelled ($direction)")
             }
         }
         val dispatched = dispatchGesture(gesture, callback, mainHandler)
