@@ -214,7 +214,46 @@ class AiraPointerService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 
+    private fun findScrollableNode(root: AccessibilityNodeInfo?, forward: Boolean): AccessibilityNodeInfo? {
+        if (root == null) return null
+        val actionId = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.addLast(root)
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestArea = 0
+        var visited = 0
+        while (stack.isNotEmpty() && visited < 400) {
+            val node = stack.removeLast()
+            visited++
+            val supportsAction = node.actionList?.any { it.id == actionId } == true
+            if (node.isScrollable && supportsAction) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val area = rect.width() * rect.height()
+                if (area > bestArea) {
+                    bestArea = area
+                    bestNode = node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i)
+                if (child != null) stack.addLast(child)
+            }
+        }
+        return bestNode
+    }
+
     private fun performSwipe(direction: String): Boolean {
+        val forward = direction == "down" || direction == "right"
+        val scrollNode = findScrollableNode(rootInActiveWindow, forward)
+        if (scrollNode != null) {
+            val actionId = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            val scrolled = scrollNode.performAction(actionId)
+            if (scrolled) {
+                return true
+            }
+        }
+
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         val dm = resources.displayMetrics
         val w = dm.widthPixels.toFloat()
@@ -232,7 +271,12 @@ class AiraPointerService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 380L))
             .build()
-        val dispatched = dispatchGesture(gesture, null, null)
+        val callback = object : GestureResultCallback() {
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                AiraSafety.logActivity("Scroll gesture cancelled ($direction)")
+            }
+        }
+        val dispatched = dispatchGesture(gesture, callback, mainHandler)
         if (!dispatched) {
             AiraSafety.logActivity("Scroll dispatch failed ($direction)")
         }
