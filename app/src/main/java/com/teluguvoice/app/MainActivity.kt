@@ -3853,15 +3853,73 @@ private fun expandContactAliases(qKey: String): List<String> {
     return if (matched != null) (listOf(qKey) + matched).distinct() else listOf(qKey)
 }
 
+private fun phoneticIndianKey(raw: String): String {
+    if (raw.isEmpty()) return ""
+    var s = raw.lowercase()
+        .replace("ksh", "ks")
+        .replace("x", "ks")
+        .replace("ph", "f")
+        .replace("bh", "b")
+        .replace("dh", "d")
+        .replace("th", "t")
+        .replace("kh", "k")
+        .replace("gh", "g")
+        .replace("sh", "s")
+        .replace("ch", "c")
+        .replace("zh", "j")
+        .replace("z", "j")
+        .replace("w", "v")
+        .replace("ee", "i")
+        .replace("oo", "u")
+        .replace("aa", "a")
+        .replace("y", "i")
+    // Collapse consecutive duplicate characters (e.g., nanna -> nana, amma -> ama)
+    val sb = StringBuilder()
+    var prev = 0.toChar()
+    for (ch in s) {
+        if (ch != prev) {
+            sb.append(ch)
+            prev = ch
+        }
+    }
+    return sb.toString()
+}
+
+private fun levenshteinDistance(a: String, b: String): Int {
+    if (a == b) return 0
+    if (a.isEmpty()) return b.length
+    if (b.isEmpty()) return a.length
+    var prev = IntArray(b.length + 1) { it }
+    var curr = IntArray(b.length + 1)
+    for (i in 1..a.length) {
+        curr[0] = i
+        for (j in 1..b.length) {
+            val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+            curr[j] = minOf(
+                prev[j] + 1,
+                curr[j - 1] + 1,
+                prev[j - 1] + cost
+            )
+        }
+        val tmp = prev
+        prev = curr
+        curr = tmp
+    }
+    return prev[b.length]
+}
+
 private fun findContacts(context: Context, query: String): List<ContactMatch> {
     val exactMatches = mutableListOf<ContactMatch>()
     val wordMatches = mutableListOf<ContactMatch>()
+    val phoneticMatches = mutableListOf<ContactMatch>()
     val partialMatches = mutableListOf<ContactMatch>()
+    val fuzzyMatches = mutableListOf<Pair<Int, ContactMatch>>()
 
     val qLower = query.trim().lowercase()
     val qKey = normalizeContactKey(qLower)
     if (qKey.isEmpty()) return emptyList()
     val aliases = expandContactAliases(qKey)
+    val phoneticAliases = aliases.map { phoneticIndianKey(it) }.filter { it.length >= 2 }.distinct()
 
     val cursor = context.contentResolver.query(
         ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
@@ -3883,26 +3941,57 @@ private fun findContacts(context: Context, query: String): List<ContactMatch> {
             val nameLower = name.lowercase()
             val nameKey = normalizeContactKey(nameLower)
             val wordKeys = nameLower.split(Regex("[\\s._-]+")).map { normalizeContactKey(it) }.filter { it.isNotEmpty() }
+            val namePhonetic = phoneticIndianKey(nameKey)
+            val wordPhonetics = wordKeys.map { phoneticIndianKey(it) }.filter { it.isNotEmpty() }
 
             val isExact = nameLower == qLower || nameKey == qKey || aliases.any { it == nameKey }
             val isWord = !isExact && wordKeys.any { wk -> aliases.any { it == wk } }
-            val isPartial = !isExact && !isWord && (
+            val isPhonetic = !isExact && !isWord && phoneticAliases.any { pa ->
+                pa == namePhonetic || wordPhonetics.any { it == pa }
+            }
+            val isPartial = !isExact && !isWord && !isPhonetic && (
                 nameLower.contains(qLower) ||
                     aliases.any { alias ->
                         nameKey.contains(alias) || (alias.length >= 3 && alias.contains(nameKey) && nameKey.length >= 3)
+                    } ||
+                    phoneticAliases.any { pa ->
+                        pa.length >= 3 && (namePhonetic.contains(pa) || (namePhonetic.length >= 3 && pa.contains(namePhonetic)))
                     }
                 )
 
             when {
                 isExact -> if (exactMatches.none { it.phone == phone }) exactMatches.add(ContactMatch(name, phone))
                 isWord -> if (wordMatches.none { it.phone == phone }) wordMatches.add(ContactMatch(name, phone))
+                isPhonetic -> if (phoneticMatches.none { it.phone == phone }) phoneticMatches.add(ContactMatch(name, phone))
                 isPartial -> if (partialMatches.none { it.phone == phone }) partialMatches.add(ContactMatch(name, phone))
+                else -> {
+                    // Fuzzy fallback for small spelling/STT mistakes (e.g., Ramesh vs Ramish, Kiran vs Kiron)
+                    var bestDist = Int.MAX_VALUE
+                    for (pa in phoneticAliases) {
+                        if (pa.length < 3) continue
+                        val maxAllowed = if (pa.length <= 5) 1 else 2
+                        val candidates = listOf(namePhonetic) + wordPhonetics
+                        for (cand in candidates) {
+                            if (cand.length < 3) continue
+                            if (kotlin.math.abs(cand.length - pa.length) > maxAllowed) continue
+                            val d = levenshteinDistance(pa, cand)
+                            if (d <= maxAllowed && d < bestDist) {
+                                bestDist = d
+                            }
+                        }
+                    }
+                    if (bestDist != Int.MAX_VALUE && fuzzyMatches.none { it.second.phone == phone }) {
+                        fuzzyMatches.add(bestDist to ContactMatch(name, phone))
+                    }
+                }
             }
         }
     }
     return when {
         exactMatches.isNotEmpty() -> exactMatches
         wordMatches.isNotEmpty() -> wordMatches
-        else -> partialMatches
+        phoneticMatches.isNotEmpty() -> phoneticMatches
+        partialMatches.isNotEmpty() -> partialMatches
+        else -> fuzzyMatches.sortedBy { it.first }.map { it.second }
     }
 }
