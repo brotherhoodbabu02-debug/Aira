@@ -2,10 +2,16 @@ package com.teluguvoice.app
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.Context
+import android.content.Intent
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
@@ -19,16 +25,27 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
- * Stage 21 (Step 1): 100% Free Hybrid UI-Tree Screen Control Agent.
- * - Reads on-device Accessibility UI tree (0 API tokens, ~20ms latency).
- * - Performs tap / scroll / type / back / home with an animated floating pointer.
+ * Stage 22: 100% Free Voice-Access Style Number Overlay + Real Gesture Screen Control.
+ * - Draws numbered badges (1, 2, 3...) over clickable buttons on screen (0 API tokens, ~20ms).
+ * - Taps by number (English or Telugu), by label, scrolls with real finger swipes, types, goes back/home.
  * - Strictly blocks banking, UPI, password, and sensitive payment screens.
  */
 class AiraPointerService : AccessibilityService() {
 
+    private data class NumberedTarget(
+        val number: Int,
+        val rect: Rect,
+        val label: String
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pointerView: View? = null
+    private var numberOverlayView: NumberOverlayView? = null
     private var windowManager: WindowManager? = null
+    private var numberedTargets: List<NumberedTarget> = emptyList()
+
+    @Volatile
+    private var numbersShowing: Boolean = false
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -42,19 +59,23 @@ class AiraPointerService : AccessibilityService() {
 
     override fun onInterrupt() {
         removePointer()
+        hideNumberOverlay()
     }
 
     override fun onDestroy() {
         removePointer()
+        hideNumberOverlay()
         if (instance === this) {
             instance = null
         }
         super.onDestroy()
     }
 
-    fun launchIntentSafely(intent: android.content.Intent): Boolean {
+    fun isNumbersVisible(): Boolean = numbersShowing
+
+    fun launchIntentSafely(intent: Intent): Boolean {
         return try {
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             startActivity(intent)
             true
         } catch (_: Exception) {
@@ -70,74 +91,296 @@ class AiraPointerService : AccessibilityService() {
 
     fun executeAction(action: String, target: String): Pair<Boolean, String> {
         if (AiraSafety.isPhoneLocked(this)) {
-            return false to "ఫోన్ లాక్‌లో ఉంది. అన్‌లాక్ చేశాక చేయగలను."
+            return false to "Phone is locked. Unlock first."
         }
         if (isCurrentAppBlocked()) {
-            return false to "భద్రత కోసం బ్యాంకింగ్ లేదా UPI యాప్స్‌లో స్క్రీన్ కంట్రోల్ పనిచేయదు."
+            hideNumberOverlay()
+            return false to "Screen control is blocked on banking and UPI apps for your safety."
         }
 
         return when (action.lowercase().trim()) {
+            "show_numbers", "numbers" -> showNumberOverlay()
+            "hide_numbers", "clear_numbers" -> {
+                hideNumberOverlay()
+                true to "Numbers hidden."
+            }
+            "tap_number", "number" -> tapByNumber(target)
             "back" -> {
                 val ok = performGlobalAction(GLOBAL_ACTION_BACK)
-                ok to if (ok) "వెనక్కి వెళ్ళాను." else "వెనక్కి వెళ్లలేకపోయాను."
+                if (ok && numbersShowing) scheduleNumberRefresh(700L)
+                ok to if (ok) "Went back." else "Could not go back."
             }
             "home" -> {
+                hideNumberOverlay()
                 val ok = performGlobalAction(GLOBAL_ACTION_HOME)
-                ok to if (ok) "హోమ్ స్క్రీన్‌కి వెళ్ళాను." else "హోమ్‌కి వెళ్లలేకపోయాను."
+                ok to if (ok) "Went home." else "Could not go home."
             }
             "recents" -> {
+                hideNumberOverlay()
                 val ok = performGlobalAction(GLOBAL_ACTION_RECENTS)
-                ok to if (ok) "రీసెంట్ యాప్స్ ఓపెన్ చేశాను." else "ఓపెన్ చేయలేకపోయాను."
+                ok to if (ok) "Opened recent apps." else "Could not open recents."
             }
             "scroll_down" -> {
                 val ok = performSwipe(direction = "down")
-                ok to if (ok) "కిందికి స్క్రోల్ చేశాను." else "స్క్రోల్ చేయలేకపోయాను."
+                if (ok && numbersShowing) scheduleNumberRefresh(750L)
+                ok to if (ok) "Scrolled down." else "Could not scroll down."
             }
             "scroll_up" -> {
                 val ok = performSwipe(direction = "up")
-                ok to if (ok) "పైకి స్క్రోల్ చేశాను." else "స్క్రోల్ చేయలేకపోయాను."
+                if (ok && numbersShowing) scheduleNumberRefresh(750L)
+                ok to if (ok) "Scrolled up." else "Could not scroll up."
             }
             "scroll_left" -> {
                 val ok = performSwipe(direction = "left")
-                ok to if (ok) "ఎడమవైపు స్క్రోల్ చేశాను." else "స్క్రోల్ చేయలేకపోయాను."
+                if (ok && numbersShowing) scheduleNumberRefresh(750L)
+                ok to if (ok) "Scrolled left." else "Could not scroll left."
             }
             "scroll_right" -> {
                 val ok = performSwipe(direction = "right")
-                ok to if (ok) "కుడివైపు స్క్రోల్ చేశాను." else "స్క్రోల్ చేయలేకపోయాను."
+                if (ok && numbersShowing) scheduleNumberRefresh(750L)
+                ok to if (ok) "Scrolled right." else "Could not scroll right."
             }
             "type" -> {
                 if (target.isBlank()) {
-                    false to "టైప్ చేయాల్సిన మాట చెప్పండి."
+                    false to "Tell me what text to type."
                 } else {
                     val ok = typeIntoFocusedField(target)
-                    ok to if (ok) "'$target' అని టైప్ చేశాను." else "టైప్ చేసే బాక్స్ కనిపించలేదు."
+                    ok to if (ok) "Typed '$target'." else "No text box found on screen."
                 }
             }
             "tap" -> {
                 val cleanTarget = target.trim()
                 if (cleanTarget.isEmpty()) {
-                    return false to "ఏ బటన్ నొక్కాలో చెప్పండి."
+                    return false to "Tell me which button to tap."
+                }
+                val parsedNum = parseSpokenNumber(cleanTarget)
+                if (parsedNum != null && numbersShowing) {
+                    return tapByNumber(parsedNum.toString())
                 }
                 val lowerTarget = cleanTarget.lowercase()
                 if (DANGEROUS_TAP_WORDS.any { lowerTarget.contains(it) }) {
-                    return false to "భద్రత కోసం '$cleanTarget' బటన్‌ని మీరే నొక్కండి."
+                    return false to "For safety, please tap '$cleanTarget' yourself."
                 }
                 val node = findBestNode(rootInActiveWindow, cleanTarget)
                 if (node == null) {
-                    return false to "'$cleanTarget' బటన్ స్క్రీన్ మీద కనిపించలేదు."
+                    return false to "Could not find '$cleanTarget' on screen."
                 }
                 val rect = Rect()
                 node.getBoundsInScreen(rect)
                 val cx = rect.exactCenterX()
                 val cy = rect.exactCenterY()
                 if (cx <= 0f || cy <= 0f) {
-                    return false to "'$cleanTarget' స్థానం దొరకలేదు."
+                    return false to "Could not locate '$cleanTarget'."
                 }
                 showPointerPulse(cx, cy)
                 val clicked = performTap(cx, cy)
-                clicked to if (clicked) "'$cleanTarget' నొక్కాను." else "నొక్కడం కుదరలేదు."
+                if (clicked && numbersShowing) scheduleNumberRefresh(850L)
+                clicked to if (clicked) "Tapped '$cleanTarget'." else "Tap failed."
             }
-            else -> false to "ఈ స్క్రీన్ యాక్షన్ నాకు అర్థం కాలేదు."
+            else -> false to "Unknown screen action."
+        }
+    }
+
+    private fun showNumberOverlay(): Pair<Boolean, String> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+            return false to "Please allow Display over other apps permission in Settings first."
+        }
+        val items = collectClickableTargets(rootInActiveWindow)
+        if (items.isEmpty()) {
+            hideNumberOverlay()
+            return false to "No clickable buttons found on this screen."
+        }
+        numberedTargets = items
+        numbersShowing = true
+        renderNumberOverlay(items)
+        return true to "Showing ${items.size} numbers. Say any number to tap."
+    }
+
+    private fun tapByNumber(raw: String): Pair<Boolean, String> {
+        val num = parseSpokenNumber(raw) ?: return false to "Tell me a valid number."
+        if (numberedTargets.isEmpty()) {
+            val refreshed = collectClickableTargets(rootInActiveWindow)
+            if (refreshed.isNotEmpty()) {
+                numberedTargets = refreshed
+            }
+        }
+        val match = numberedTargets.firstOrNull { it.number == num }
+            ?: return false to "Number $num is not on screen."
+
+        val lowerLabel = match.label.lowercase()
+        if (DANGEROUS_TAP_WORDS.any { lowerLabel.contains(it) }) {
+            return false to "For safety, please tap number $num yourself."
+        }
+
+        val cx = match.rect.exactCenterX()
+        val cy = match.rect.exactCenterY()
+        showPointerPulse(cx, cy)
+        val clicked = performTap(cx, cy)
+        if (clicked && numbersShowing) {
+            scheduleNumberRefresh(900L)
+        }
+        return clicked to if (clicked) "Tapped $num." else "Could not tap $num."
+    }
+
+    private fun scheduleNumberRefresh(delayMs: Long) {
+        mainHandler.postDelayed({
+            if (!numbersShowing) return@postDelayed
+            if (isCurrentAppBlocked()) {
+                hideNumberOverlay()
+                return@postDelayed
+            }
+            val refreshed = collectClickableTargets(rootInActiveWindow)
+            numberedTargets = refreshed
+            if (refreshed.isEmpty()) {
+                hideNumberOverlay()
+            } else {
+                renderNumberOverlay(refreshed)
+            }
+        }, delayMs)
+    }
+
+    private fun collectClickableTargets(root: AccessibilityNodeInfo?): List<NumberedTarget> {
+        if (root == null) return emptyList()
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+        val results = mutableListOf<NumberedTarget>()
+        val usedCenters = mutableListOf<Pair<Int, Int>>()
+
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.addLast(root)
+        var visited = 0
+
+        while (stack.isNotEmpty() && visited < 450 && results.size < 30) {
+            val node = stack.removeLast()
+            visited++
+
+            if (node.isVisibleToUser && !node.isPassword && (node.isClickable || node.isEditable)) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val w = rect.width()
+                val h = rect.height()
+                val inBounds = rect.left >= 0 && rect.top >= 0 &&
+                    rect.right <= screenW + 10 && rect.bottom <= screenH + 10
+                val reasonableSize = w >= 32 && h >= 32 && !(w > screenW * 0.92 && h > screenH * 0.85)
+                if (inBounds && reasonableSize) {
+                    val cx = rect.centerX()
+                    val cy = rect.centerY()
+                    val tooClose = usedCenters.any { (ux, uy) ->
+                        kotlin.math.abs(ux - cx) < 36 && kotlin.math.abs(uy - cy) < 36
+                    }
+                    if (!tooClose) {
+                        val label = (node.text?.toString() ?: node.contentDescription?.toString() ?: "").trim()
+                        usedCenters.add(cx to cy)
+                        results.add(NumberedTarget(results.size + 1, rect, label))
+                    }
+                }
+            }
+
+            for (i in node.childCount - 1 downTo 0) {
+                val child = node.getChild(i)
+                if (child != null) stack.addLast(child)
+            }
+        }
+        return results
+    }
+
+    private fun renderNumberOverlay(targets: List<NumberedTarget>) {
+        val wm = windowManager ?: return
+        mainHandler.post {
+            val existing = numberOverlayView
+            if (existing != null) {
+                existing.updateTargets(targets)
+                return@post
+            }
+            val overlay = NumberOverlayView(this, targets)
+            val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                overlayType,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            try {
+                wm.addView(overlay, params)
+                numberOverlayView = overlay
+            } catch (_: Exception) {
+                numberOverlayView = null
+                numbersShowing = false
+            }
+        }
+    }
+
+    private fun hideNumberOverlay() {
+        numbersShowing = false
+        numberedTargets = emptyList()
+        mainHandler.post {
+            val view = numberOverlayView ?: return@post
+            try {
+                windowManager?.removeView(view)
+            } catch (_: Exception) { }
+            numberOverlayView = null
+        }
+    }
+
+    private class NumberOverlayView(
+        context: Context,
+        private var targets: List<NumberedTarget>
+    ) : View(context) {
+        private val density = resources.displayMetrics.density
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#E61D4ED8")
+            style = Paint.Style.FILL
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 1.6f * density
+        }
+        private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 12f * density
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        private val boxRect = RectF()
+
+        fun updateTargets(newTargets: List<NumberedTarget>) {
+            targets = newTargets
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val badgeW = 24f * density
+            val badgeH = 20f * density
+            val radius = 10f * density
+            val fm = textPaint.fontMetrics
+            val textOffset = -(fm.ascent + fm.descent) / 2f
+
+            for (t in targets) {
+                val left = (t.rect.left + 4f * density).coerceIn(4f * density, width - badgeW - 4f * density)
+                val top = (t.rect.top + 4f * density).coerceIn(4f * density, height - badgeH - 4f * density)
+                boxRect.set(left, top, left + badgeW, top + badgeH)
+                canvas.drawRoundRect(boxRect, radius, radius, bgPaint)
+                canvas.drawRoundRect(boxRect, radius, radius, borderPaint)
+                canvas.drawText(
+                    t.number.toString(),
+                    boxRect.centerX(),
+                    boxRect.centerY() + textOffset,
+                    textPaint
+                )
+            }
         }
     }
 
@@ -314,6 +557,29 @@ class AiraPointerService : AccessibilityService() {
         @Volatile
         var instance: AiraPointerService? = null
             private set
+
+        fun parseSpokenNumber(input: String): Int? {
+            val clean = input.trim().lowercase()
+            Regex("\\d+").find(clean)?.value?.toIntOrNull()?.let { num ->
+                if (num in 1..30) return num
+            }
+            val wordMap = mapOf(
+                "one" to 1, "first" to 1, "ఒకటి" to 1, "ఒకటో" to 1, "okati" to 1,
+                "two" to 2, "second" to 2, "రెండు" to 2, "రెండో" to 2, "rendu" to 2,
+                "three" to 3, "third" to 3, "మూడు" to 3, "మూడో" to 3, "moodu" to 3,
+                "four" to 4, "fourth" to 4, "నాలుగు" to 4, "నాలుగో" to 4, "nalugu" to 4,
+                "five" to 5, "fifth" to 5, "ఐదు" to 5, "ఐదో" to 5, "aidu" to 5,
+                "six" to 6, "ఆరు" to 6, "aaru" to 6,
+                "seven" to 7, "ఏడు" to 7, "edu" to 7,
+                "eight" to 8, "ఎనిమిది" to 8, "enimidi" to 8,
+                "nine" to 9, "తొమ్మిది" to 9, "tommidi" to 9,
+                "ten" to 10, "పది" to 10, "padi" to 10
+            )
+            for ((k, v) in wordMap) {
+                if (clean == k || clean.contains(k)) return v
+            }
+            return null
+        }
 
         private val BLOCKED_PACKAGE_KEYWORDS = listOf(
             "phonepe", "paisa", "gpay", "paytm", "upi", "bhim", "yono", "sbi",
