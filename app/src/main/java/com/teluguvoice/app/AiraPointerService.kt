@@ -121,12 +121,12 @@ class AiraPointerService : AccessibilityService() {
                 ok to if (ok) "Opened recent apps." else "Could not open recents."
             }
             "scroll_down" -> {
-                val ok = performSwipe(direction = "down")
+                val ok = performSmartScroll(direction = "down")
                 if (ok && numbersShowing) scheduleNumberRefresh(750L)
                 ok to if (ok) "Scrolled down." else "Could not scroll down."
             }
             "scroll_up" -> {
-                val ok = performSwipe(direction = "up")
+                val ok = performSmartScroll(direction = "up")
                 if (ok && numbersShowing) scheduleNumberRefresh(750L)
                 ok to if (ok) "Scrolled up." else "Could not scroll up."
             }
@@ -169,11 +169,16 @@ class AiraPointerService : AccessibilityService() {
                 node.getBoundsInScreen(rect)
                 val cx = rect.exactCenterX()
                 val cy = rect.exactCenterY()
-                if (cx <= 0f || cy <= 0f) {
-                    return false to "Could not locate '$cleanTarget'."
+                val nativeClicked = clickNodeOrParent(node)
+                val clicked = if (nativeClicked) {
+                    if (cx > 0f && cy > 0f) showPointerPulse(cx, cy)
+                    true
+                } else {
+                    if (cx <= 0f || cy <= 0f) {
+                        return false to "Could not locate '$cleanTarget'."
+                    }
+                    performTap(cx, cy)
                 }
-                showPointerPulse(cx, cy)
-                val clicked = performTap(cx, cy)
                 if (clicked && numbersShowing) scheduleNumberRefresh(850L)
                 clicked to if (clicked) "Tapped '$cleanTarget'." else "Tap failed."
             }
@@ -182,9 +187,6 @@ class AiraPointerService : AccessibilityService() {
     }
 
     private fun showNumberOverlay(): Pair<Boolean, String> {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            return false to "Please allow Display over other apps permission in Settings first."
-        }
         val items = collectClickableTargets(rootInActiveWindow)
         if (items.isEmpty()) {
             hideNumberOverlay()
@@ -214,8 +216,13 @@ class AiraPointerService : AccessibilityService() {
 
         val cx = match.rect.exactCenterX()
         val cy = match.rect.exactCenterY()
-        showPointerPulse(cx, cy)
-        val clicked = performTap(cx, cy)
+        val hitNode = findClickableNodeAt(rootInActiveWindow, cx.toInt(), cy.toInt())
+        val clicked = if (hitNode != null && clickNodeOrParent(hitNode)) {
+            showPointerPulse(cx, cy)
+            true
+        } else {
+            performTap(cx, cy)
+        }
         if (clicked && numbersShowing) {
             scheduleNumberRefresh(900L)
         }
@@ -294,12 +301,7 @@ class AiraPointerService : AccessibilityService() {
                 return@post
             }
             val overlay = NumberOverlayView(this, targets)
-            val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            }
+            val overlayType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -458,13 +460,121 @@ class AiraPointerService : AccessibilityService() {
         return null
     }
 
+    private fun clickNodeOrParent(startNode: AccessibilityNodeInfo): Boolean {
+        var cur: AccessibilityNodeInfo? = startNode
+        var depth = 0
+        while (cur != null && depth < 5) {
+            if (cur.isClickable) {
+                if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    return true
+                }
+            }
+            cur = cur.parent
+            depth++
+        }
+        return false
+    }
+
+    private fun findClickableNodeAt(root: AccessibilityNodeInfo?, x: Int, y: Int): AccessibilityNodeInfo? {
+        if (root == null) return null
+        var bestNode: AccessibilityNodeInfo? = null
+        var bestArea = Long.MAX_VALUE
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.addLast(root)
+        var visited = 0
+        while (stack.isNotEmpty() && visited < 450) {
+            val node = stack.removeLast()
+            visited++
+            if (node.isVisibleToUser && !node.isPassword && (node.isClickable || node.isEditable)) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                if (rect.contains(x, y)) {
+                    val area = rect.width().toLong() * rect.height().toLong()
+                    if (area > 0 && area < bestArea) {
+                        bestArea = area
+                        bestNode = node
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i)
+                if (child != null) stack.addLast(child)
+            }
+        }
+        return bestNode
+    }
+
+    private fun performSmartScroll(direction: String): Boolean {
+        // 1. Try native Accessibility scroll on the TALLEST vertically scrollable list
+        //    (skips small horizontal filter bars like WhatsApp's All/Unread/Groups row).
+        val nativeOk = performNativeVerticalScroll(forward = (direction == "down"))
+        if (nativeOk) {
+            val dm = resources.displayMetrics
+            val pulseY = if (direction == "down") dm.heightPixels * 0.35f else dm.heightPixels * 0.65f
+            showPointerPulse(dm.widthPixels * 0.5f, pulseY)
+            return true
+        }
+        // 2. Fallback to real finger swipe gesture (for Reels, Shorts, WebViews, etc.).
+        return performSwipe(direction)
+    }
+
+    private fun performNativeVerticalScroll(forward: Boolean): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val dm = resources.displayMetrics
+        val minHeightPx = (dm.heightPixels * 0.25f).toInt()
+        val actionId = if (forward) {
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+        } else {
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        }
+
+        val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.addLast(root)
+        var visited = 0
+
+        while (stack.isNotEmpty() && visited < 400) {
+            val node = stack.removeLast()
+            visited++
+            if (node.isVisibleToUser && node.isScrollable) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val supportsAction = node.actionList.any { it.id == actionId }
+                if (rect.height() >= minHeightPx && supportsAction) {
+                    candidates.add(rect.height() to node)
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i)
+                if (child != null) stack.addLast(child)
+            }
+        }
+
+        // Try tallest scrollable container first (WhatsApp chat list, YouTube feed, Settings, etc.)
+        val sorted = candidates.sortedByDescending { it.first }
+        for ((_, node) in sorted) {
+            if (node.performAction(actionId)) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun performTap(x: Float, y: Float): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         val path = Path().apply { moveTo(x, y) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 90L))
             .build()
-        return dispatchGesture(gesture, null, null)
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                showPointerPulse(x, y)
+            }
+        }
+        mainHandler.post {
+            dispatchGesture(gesture, callback, mainHandler)
+        }
+        return true
     }
 
     private fun performSwipe(direction: String): Boolean {
@@ -478,13 +588,12 @@ class AiraPointerService : AccessibilityService() {
             "right" -> listOf(w * 0.15f, h * 0.5f, w * 0.85f, h * 0.5f)
             else -> listOf(w * 0.5f, h * 0.78f, w * 0.5f, h * 0.22f)
         }
-        showPointerPulse(x1, y1)
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
         }
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, 350L))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, 380L))
             .build()
         val callback = object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
@@ -494,17 +603,16 @@ class AiraPointerService : AccessibilityService() {
                 AiraSafety.logActivity("Scroll cancelled ($direction)")
             }
         }
-        val dispatched = dispatchGesture(gesture, callback, mainHandler)
-        if (!dispatched) {
-            AiraSafety.logActivity("Scroll dispatch failed ($direction)")
+        mainHandler.post {
+            val dispatched = dispatchGesture(gesture, callback, mainHandler)
+            if (!dispatched) {
+                AiraSafety.logActivity("Scroll dispatch failed ($direction)")
+            }
         }
-        return dispatched
+        return true
     }
 
     private fun showPointerPulse(x: Float, y: Float) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
-            return
-        }
         val wm = windowManager ?: return
         mainHandler.post {
             removePointer()
@@ -517,12 +625,7 @@ class AiraPointerService : AccessibilityService() {
                     setStroke((3 * density).toInt(), Color.WHITE)
                 }
             }
-            val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            } else {
-                @Suppress("DEPRECATION")
-                WindowManager.LayoutParams.TYPE_PHONE
-            }
+            val overlayType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
             val params = WindowManager.LayoutParams(
                 sizePx,
                 sizePx,
