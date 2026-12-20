@@ -1657,20 +1657,29 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         }
         disambiguationContacts = emptyList()
 
-        val localScreenAction = when {
-            listOf("scroll down", "కిందికి స్క్రోల్", "కిందకి స్క్రోల్", "కిందకు స్క్రోల్", "కిందికి").any { lower.contains(it) } && lower.length <= 28 -> "scroll_down"
-            listOf("scroll up", "పైకి స్క్రోల్", "పైకు స్క్రోల్").any { lower.contains(it) } -> "scroll_up"
-            listOf("scroll left", "ఎడమవైపు స్క్రోల్").any { lower.contains(it) } -> "scroll_left"
-            listOf("scroll right", "కుడివైపు స్క్రోల్").any { lower.contains(it) } -> "scroll_right"
-            listOf("go back", "వెనక్కి వెళ్ళు", "బ్యాక్ వెళ్ళు").any { lower.contains(it) } -> "back"
+        val activePointer = AiraPointerService.instance
+        val spokenNum = AiraPointerService.parseSpokenNumber(lower)
+        val wantsTapNumber = spokenNum != null && (
+            activePointer?.isNumbersVisible() == true ||
+                listOf("tap ", "press ", "click ", "నొక్కు", "nokku", "number ").any { lower.contains(it) }
+            ) && lower.length <= 22
+
+        val localScreenPair: Pair<String, String>? = when {
+            listOf("show numbers", "numbers chupinchu", "నంబర్లు చూపించు", "నంబర్స్ చూపించు", "show grid").any { lower.contains(it) } -> "show_numbers" to ""
+            listOf("hide numbers", "clear numbers", "numbers teesesey", "నంబర్లు తీసేయ్", "నంబర్లు ఆపు", "stop numbers").any { lower.contains(it) } -> "hide_numbers" to ""
+            wantsTapNumber -> "tap_number" to spokenNum.toString()
+            listOf("scroll down", "కిందికి స్క్రోల్", "కిందకి స్క్రోల్", "కిందకు స్క్రోల్", "కిందికి").any { lower.contains(it) } && lower.length <= 28 -> "scroll_down" to ""
+            listOf("scroll up", "పైకి స్క్రోల్", "పైకు స్క్రోల్").any { lower.contains(it) } -> "scroll_up" to ""
+            listOf("scroll left", "ఎడమవైపు స్క్రోల్").any { lower.contains(it) } -> "scroll_left" to ""
+            listOf("scroll right", "కుడివైపు స్క్రోల్").any { lower.contains(it) } -> "scroll_right" to ""
+            listOf("go back", "వెనక్కి వెళ్ళు", "బ్యాక్ వెళ్ళు").any { lower.contains(it) } -> "back" to ""
             else -> null
         }
-        if (localScreenAction != null) {
-            val svc = AiraPointerService.instance
-            if (svc == null) {
-                speak("ముందు Settings లో Aira Screen Control (Accessibility) ఆన్ చేయండి.", addToChat = true)
+        if (localScreenPair != null) {
+            if (activePointer == null) {
+                speak("Please turn on Aira Screen Control in Settings first.", addToChat = true)
             } else {
-                val (_, replyMsg) = svc.executeAction(localScreenAction, "")
+                val (_, replyMsg) = activePointer.executeAction(localScreenPair.first, localScreenPair.second)
                 speak(replyMsg, addToChat = true)
             }
             return
