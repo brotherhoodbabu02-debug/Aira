@@ -1400,7 +1400,11 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     )
                 } else {
                     val (ok, replyMsg) = svc.executeAction(action, target)
-                    if (ok) AiraSafety.logActivity("Pointer: $action $target".trim())
+                    if (ok) {
+                        AiraSafety.logActivity("Pointer: $action $target".trim())
+                    } else {
+                        AiraSafety.logActivity("Pointer FAIL ($action): $replyMsg")
+                    }
                     liveManager.sendToolResponse(
                         callId,
                         name,
