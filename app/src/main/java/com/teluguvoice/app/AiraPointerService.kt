@@ -300,23 +300,44 @@ class AiraPointerService : AccessibilityService() {
                 existing.updateTargets(targets)
                 return@post
             }
-            val overlay = NumberOverlayView(this, targets)
-            val overlayType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                overlayType,
+            val overlay = NumberOverlayView(this, targets).apply {
+                setWillNotDraw(false)
+            }
+            val dm = resources.displayMetrics
+            fun buildParams(type: Int) = WindowManager.LayoutParams(
+                dm.widthPixels,
+                dm.heightPixels,
+                type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
+                x = 0
+                y = 0
             }
+            var added = false
             try {
-                wm.addView(overlay, params)
+                wm.addView(overlay, buildParams(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY))
                 numberOverlayView = overlay
-            } catch (_: Exception) {
+                overlay.postInvalidate()
+                added = true
+            } catch (e1: Exception) {
+                AiraSafety.logActivity("AccOverlay fallback: ${e1.javaClass.simpleName}")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(this)) {
+                    try {
+                        wm.addView(overlay, buildParams(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY))
+                        numberOverlayView = overlay
+                        overlay.postInvalidate()
+                        added = true
+                    } catch (e2: Exception) {
+                        AiraSafety.logActivity("AppOverlay err: ${e2.javaClass.simpleName}")
+                    }
+                }
+            }
+            if (!added) {
                 numberOverlayView = null
                 numbersShowing = false
             }
@@ -364,9 +385,9 @@ class AiraPointerService : AccessibilityService() {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val badgeW = 24f * density
-            val badgeH = 20f * density
-            val radius = 10f * density
+            val badgeW = 28f * density
+            val badgeH = 22f * density
+            val radius = 11f * density
             val fm = textPaint.fontMetrics
             val textOffset = -(fm.ascent + fm.descent) / 2f
 
@@ -386,9 +407,17 @@ class AiraPointerService : AccessibilityService() {
         }
     }
 
+    private fun stripUiFillerWords(raw: String): String {
+        val fillers = setOf("bar", "button", "btn", "icon", "box", "field", "option", "tab", "key", "menu", "link")
+        val kept = raw.trim().lowercase()
+            .split(Regex("\s+"))
+            .filter { it.isNotEmpty() && it !in fillers }
+        return if (kept.isNotEmpty()) kept.joinToString(" ") else raw.trim().lowercase()
+    }
+
     private fun findBestNode(root: AccessibilityNodeInfo?, query: String): AccessibilityNodeInfo? {
         if (root == null) return null
-        val qLower = query.trim().lowercase()
+        val qLower = stripUiFillerWords(query)
         val qNorm = normalize(qLower)
 
         var exactMatch: AccessibilityNodeInfo? = null
@@ -438,6 +467,8 @@ class AiraPointerService : AccessibilityService() {
         targetNode ?: return false
         if (targetNode.isPassword) return false
 
+        targetNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        targetNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
