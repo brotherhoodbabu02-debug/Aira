@@ -410,7 +410,7 @@ class AiraPointerService : AccessibilityService() {
     private fun stripUiFillerWords(raw: String): String {
         val fillers = setOf("bar", "button", "btn", "icon", "box", "field", "option", "tab", "key", "menu", "link")
         val kept = raw.trim().lowercase()
-            .split(Regex("\s+"))
+            .split(Regex("\\s+"))
             .filter { it.isNotEmpty() && it !in fillers }
         return if (kept.isNotEmpty()) kept.joinToString(" ") else raw.trim().lowercase()
     }
