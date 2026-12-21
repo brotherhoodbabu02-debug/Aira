@@ -83,8 +83,28 @@ class AiraPointerService : AccessibilityService() {
         }
     }
 
+    private fun getActiveAppRoot(): AccessibilityNodeInfo? {
+        val direct = rootInActiveWindow
+        val directPkg = direct?.packageName?.toString().orEmpty()
+        if (direct != null && directPkg.isNotEmpty() && directPkg != "com.android.systemui") {
+            return direct
+        }
+        try {
+            val allWindows = windows
+            if (!allWindows.isNullOrEmpty()) {
+                val appWin = allWindows.firstOrNull { w ->
+                    w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                        w.root != null &&
+                        w.root?.packageName?.toString().orEmpty() != "com.android.systemui"
+                }
+                if (appWin?.root != null) return appWin.root
+            }
+        } catch (_: Exception) { }
+        return direct
+    }
+
     fun isCurrentAppBlocked(): Boolean {
-        val pkg = rootInActiveWindow?.packageName?.toString().orEmpty().lowercase()
+        val pkg = getActiveAppRoot()?.packageName?.toString().orEmpty().lowercase()
         if (pkg.isEmpty()) return false
         return BLOCKED_PACKAGE_KEYWORDS.any { pkg.contains(it) }
     }
@@ -161,7 +181,7 @@ class AiraPointerService : AccessibilityService() {
                 if (DANGEROUS_TAP_WORDS.any { lowerTarget.contains(it) }) {
                     return false to "For safety, please tap '$cleanTarget' yourself."
                 }
-                val node = findBestNode(rootInActiveWindow, cleanTarget)
+                val node = findBestNode(getActiveAppRoot(), cleanTarget)
                 if (node == null) {
                     return false to "Could not find '$cleanTarget' on screen."
                 }
@@ -187,7 +207,7 @@ class AiraPointerService : AccessibilityService() {
     }
 
     private fun showNumberOverlay(): Pair<Boolean, String> {
-        val items = collectClickableTargets(rootInActiveWindow)
+        val items = collectClickableTargets(getActiveAppRoot())
         if (items.isEmpty()) {
             hideNumberOverlay()
             return false to "No clickable buttons found on this screen."
@@ -201,7 +221,7 @@ class AiraPointerService : AccessibilityService() {
     private fun tapByNumber(raw: String): Pair<Boolean, String> {
         val num = parseSpokenNumber(raw) ?: return false to "Tell me a valid number."
         if (numberedTargets.isEmpty()) {
-            val refreshed = collectClickableTargets(rootInActiveWindow)
+            val refreshed = collectClickableTargets(getActiveAppRoot())
             if (refreshed.isNotEmpty()) {
                 numberedTargets = refreshed
             }
@@ -216,7 +236,7 @@ class AiraPointerService : AccessibilityService() {
 
         val cx = match.rect.exactCenterX()
         val cy = match.rect.exactCenterY()
-        val hitNode = findClickableNodeAt(rootInActiveWindow, cx.toInt(), cy.toInt())
+        val hitNode = findClickableNodeAt(getActiveAppRoot(), cx.toInt(), cy.toInt())
         val clicked = if (hitNode != null && clickNodeOrParent(hitNode)) {
             showPointerPulse(cx, cy)
             true
@@ -236,7 +256,7 @@ class AiraPointerService : AccessibilityService() {
                 hideNumberOverlay()
                 return@postDelayed
             }
-            val refreshed = collectClickableTargets(rootInActiveWindow)
+            val refreshed = collectClickableTargets(getActiveAppRoot())
             numberedTargets = refreshed
             if (refreshed.isEmpty()) {
                 hideNumberOverlay()
@@ -461,7 +481,7 @@ class AiraPointerService : AccessibilityService() {
     }
 
     private fun typeIntoFocusedField(text: String): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = getActiveAppRoot() ?: return false
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
         val targetNode = if (focused != null && !focused.isPassword) focused else findEditableNode(root)
         targetNode ?: return false
@@ -550,29 +570,44 @@ class AiraPointerService : AccessibilityService() {
     }
 
     private fun performNativeVerticalScroll(forward: Boolean): Boolean {
-        val root = rootInActiveWindow ?: return false
+        val root = getActiveAppRoot() ?: return false
         val dm = resources.displayMetrics
         val minHeightPx = (dm.heightPixels * 0.25f).toInt()
-        val actionId = if (forward) {
+        val directionalActionId = if (forward) {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN.id
+        } else {
+            AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP.id
+        }
+        val genericActionId = if (forward) {
             AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
         } else {
             AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
         }
 
-        val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        val strictVertical = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        val listFallback = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.addLast(root)
         var visited = 0
 
-        while (stack.isNotEmpty() && visited < 400) {
+        while (stack.isNotEmpty() && visited < 450) {
             val node = stack.removeLast()
             visited++
             if (node.isVisibleToUser && node.isScrollable) {
-                val rect = Rect()
-                node.getBoundsInScreen(rect)
-                val supportsAction = node.actionList.any { it.id == actionId }
-                if (rect.height() >= minHeightPx && supportsAction) {
-                    candidates.add(rect.height() to node)
+                val cls = node.className?.toString().orEmpty().lowercase()
+                val isHorizontalPager = cls.contains("viewpager") || cls.contains("horizontalscrollview")
+                if (!isHorizontalPager) {
+                    val rect = Rect()
+                    node.getBoundsInScreen(rect)
+                    if (rect.height() >= minHeightPx) {
+                        val hasDirectional = node.actionList.any { it.id == directionalActionId }
+                        val hasGeneric = node.actionList.any { it.id == genericActionId }
+                        if (hasDirectional) {
+                            strictVertical.add(rect.height() to node)
+                        } else if (hasGeneric && (cls.contains("recyclerview") || cls.contains("listview") || cls.contains("scrollview"))) {
+                            listFallback.add(rect.height() to node)
+                        }
+                    }
                 }
             }
             for (i in 0 until node.childCount) {
@@ -581,12 +616,12 @@ class AiraPointerService : AccessibilityService() {
             }
         }
 
-        // Try tallest scrollable container first (WhatsApp chat list, YouTube feed, Settings, etc.)
-        val sorted = candidates.sortedByDescending { it.first }
-        for ((_, node) in sorted) {
-            if (node.performAction(actionId)) {
-                return true
-            }
+        for ((_, node) in strictVertical.sortedByDescending { it.first }) {
+            if (node.performAction(directionalActionId)) return true
+            if (node.performAction(genericActionId)) return true
+        }
+        for ((_, node) in listFallback.sortedByDescending { it.first }) {
+            if (node.performAction(genericActionId)) return true
         }
         return false
     }
