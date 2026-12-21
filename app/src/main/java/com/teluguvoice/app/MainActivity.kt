@@ -3959,11 +3959,15 @@ private fun findContacts(context: Context, query: String): List<ContactMatch> {
                     }
                 )
 
+            val phoneDigitsKey = phone.filter { it.isDigit() }.takeLast(10)
+            fun hasSamePhone(list: List<ContactMatch>): Boolean =
+                list.any { it.phone.filter { ch -> ch.isDigit() }.takeLast(10) == phoneDigitsKey }
+
             when {
-                isExact -> if (exactMatches.none { it.phone == phone }) exactMatches.add(ContactMatch(name, phone))
-                isWord -> if (wordMatches.none { it.phone == phone }) wordMatches.add(ContactMatch(name, phone))
-                isPhonetic -> if (phoneticMatches.none { it.phone == phone }) phoneticMatches.add(ContactMatch(name, phone))
-                isPartial -> if (partialMatches.none { it.phone == phone }) partialMatches.add(ContactMatch(name, phone))
+                isExact -> if (!hasSamePhone(exactMatches)) exactMatches.add(ContactMatch(name, phone))
+                isWord -> if (!hasSamePhone(wordMatches)) wordMatches.add(ContactMatch(name, phone))
+                isPhonetic -> if (!hasSamePhone(phoneticMatches)) phoneticMatches.add(ContactMatch(name, phone))
+                isPartial -> if (!hasSamePhone(partialMatches)) partialMatches.add(ContactMatch(name, phone))
                 else -> {
                     // Fuzzy fallback for small spelling/STT mistakes (e.g., Ramesh vs Ramish, Kiran vs Kiron)
                     var bestDist = Int.MAX_VALUE
@@ -3980,7 +3984,7 @@ private fun findContacts(context: Context, query: String): List<ContactMatch> {
                             }
                         }
                     }
-                    if (bestDist != Int.MAX_VALUE && fuzzyMatches.none { it.second.phone == phone }) {
+                    if (bestDist != Int.MAX_VALUE && fuzzyMatches.none { it.second.phone.filter { ch -> ch.isDigit() }.takeLast(10) == phoneDigitsKey }) {
                         fuzzyMatches.add(bestDist to ContactMatch(name, phone))
                     }
                 }
