@@ -25,15 +25,22 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
- * Stage 22: 100% Free Voice-Access Style Number Overlay + Real Gesture Screen Control.
- * - Draws numbered badges (1, 2, 3...) over clickable buttons on screen (0 API tokens, ~20ms).
- * - Taps by number (English or Telugu), by label, scrolls with real finger swipes, types, goes back/home.
+ * Stage 23: 100% Free Voice-Access Style Number Overlay + Deterministic List Row Tapping + Real Gesture Screen Control.
+ * - Draws numbered badges (1, 2, 3...) in clean top-to-bottom order over clickable buttons (0 API tokens, ~20ms).
+ * - Deterministically opens 1st/2nd/3rd... chat, contact, or search result row from top to bottom (ignoring toolbar/search bar/profile pic).
+ * - Taps by number (English or Telugu), by label (top-to-bottom, skipping Search EditText), scrolls, types, goes back/home.
  * - Strictly blocks banking, UPI, password, and sensitive payment screens.
  */
 class AiraPointerService : AccessibilityService() {
 
     private data class NumberedTarget(
         val number: Int,
+        val rect: Rect,
+        val label: String
+    )
+
+    private data class ListRowTarget(
+        val node: AccessibilityNodeInfo,
         val rect: Rect,
         val label: String
     )
@@ -124,7 +131,15 @@ class AiraPointerService : AccessibilityService() {
                 hideNumberOverlay()
                 true to "Numbers hidden."
             }
-            "tap_number", "number" -> tapByNumber(target)
+            "tap_item", "open_item", "select_item", "tap_result", "open_chat_item" -> tapListItem(target)
+            "tap_number", "number" -> {
+                if (numbersShowing) {
+                    tapByNumber(target)
+                } else {
+                    // When numbered overlay is NOT visible, "1 / 2 / 3" means 1st/2nd/3rd list item (e.g. chat/contact).
+                    tapListItem(target)
+                }
+            }
             "back" -> {
                 val ok = performGlobalAction(GLOBAL_ACTION_BACK)
                 if (ok && numbersShowing) scheduleNumberRefresh(700L)
@@ -174,8 +189,12 @@ class AiraPointerService : AccessibilityService() {
                     return false to "Tell me which button to tap."
                 }
                 val parsedNum = parseSpokenNumber(cleanTarget)
-                if (parsedNum != null && numbersShowing) {
+                if (parsedNum != null && numbersShowing && isPureNumberPhrase(cleanTarget)) {
                     return tapByNumber(parsedNum.toString())
+                }
+                val ordinalIdx = parseOrdinalListIndex(cleanTarget)
+                if (ordinalIdx != null) {
+                    return tapListItem(ordinalIdx.toString())
                 }
                 val lowerTarget = cleanTarget.lowercase()
                 if (DANGEROUS_TAP_WORDS.any { lowerTarget.contains(it) }) {
@@ -204,6 +223,175 @@ class AiraPointerService : AccessibilityService() {
             }
             else -> false to "Unknown screen action."
         }
+    }
+
+    private fun tapListItem(raw: String): Pair<Boolean, String> {
+        val index = parseOrdinalListIndex(raw) ?: parseSpokenNumber(raw)
+            ?: return false to "Tell me which item number to open (for example, 1st, 2nd, or 3rd)."
+
+        val rows = collectListRows(getActiveAppRoot())
+        if (rows.isEmpty()) {
+            return false to "Could not find a list of chats or items on this screen."
+        }
+        if (index < 1 || index > rows.size) {
+            return false to "Only ${rows.size} items are visible on screen right now."
+        }
+
+        val chosen = rows[index - 1]
+        val lowerLabel = chosen.label.lowercase()
+        if (DANGEROUS_TAP_WORDS.any { lowerLabel.contains(it) }) {
+            return false to "For safety, please tap item $index yourself."
+        }
+
+        // Tap slightly right of center to avoid profile-photo popups on the left side of WhatsApp rows.
+        val tapX = chosen.rect.left + chosen.rect.width() * 0.58f
+        val tapY = chosen.rect.exactCenterY()
+        val nativeClicked = chosen.node.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
+            clickNodeOrParent(chosen.node)
+        val clicked = if (nativeClicked) {
+            showPointerPulse(tapX, tapY)
+            true
+        } else {
+            performTap(tapX, tapY)
+        }
+        if (clicked && numbersShowing) {
+            scheduleNumberRefresh(900L)
+        }
+        val shortLabel = chosen.label.take(40)
+        return clicked to if (clicked) {
+            if (shortLabel.isNotEmpty()) "Opened #$index ($shortLabel)." else "Opened item #$index."
+        } else {
+            "Could not open item #$index."
+        }
+    }
+
+    private fun collectListRows(root: AccessibilityNodeInfo?): List<ListRowTarget> {
+        if (root == null) return emptyList()
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+        val density = dm.density
+
+        // 1. Find the main vertical scrollable list container (e.g., WhatsApp search RecyclerView).
+        val listContainers = mutableListOf<Pair<Long, AccessibilityNodeInfo>>()
+        val scanStack = ArrayDeque<AccessibilityNodeInfo>()
+        scanStack.addLast(root)
+        var scanned = 0
+        while (scanStack.isNotEmpty() && scanned < 450) {
+            val node = scanStack.removeLast()
+            scanned++
+            if (node.isVisibleToUser && node.isScrollable) {
+                val cls = node.className?.toString().orEmpty().lowercase()
+                val isHorizontal = cls.contains("viewpager") || cls.contains("horizontalscrollview")
+                if (!isHorizontal) {
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    if (r.width() >= (screenW * 0.65f).toInt() && r.height() >= (screenH * 0.20f).toInt()) {
+                        val area = r.width().toLong() * r.height().toLong()
+                        listContainers.add(area to node)
+                    }
+                }
+            }
+            for (i in node.childCount - 1 downTo 0) {
+                val child = node.getChild(i)
+                if (child != null) scanStack.addLast(child)
+            }
+        }
+
+        val container = listContainers.maxByOrNull { it.first }?.second ?: root
+        val containerRect = Rect()
+        container.getBoundsInScreen(containerRect)
+        val minRowW = (containerRect.width().coerceAtLeast((screenW * 0.7f).toInt()) * 0.58f).toInt()
+        val minRowH = (42f * density).toInt()
+        val maxRowH = (230f * density).toInt()
+        // If we fell back to root, skip the top search/toolbar band.
+        val minTopY = if (container === root) (screenH * 0.14f).toInt() else (containerRect.top - (8f * density).toInt())
+
+        val candidates = mutableListOf<ListRowTarget>()
+        val rowStack = ArrayDeque<AccessibilityNodeInfo>()
+        rowStack.addLast(container)
+        var visited = 0
+        while (rowStack.isNotEmpty() && visited < 550) {
+            val node = rowStack.removeLast()
+            visited++
+            if (node !== container && node.isVisibleToUser && !node.isPassword && !node.isEditable) {
+                val cls = node.className?.toString().orEmpty().lowercase()
+                val isContainerClass = cls.contains("recyclerview") || cls.contains("listview") ||
+                    cls.contains("scrollview") || cls.contains("viewpager")
+                if (!isContainerClass && node.isClickable) {
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    val w = r.width()
+                    val h = r.height()
+                    val inVerticalBounds = r.top >= minTopY && r.bottom <= screenH + (20f * density).toInt()
+                    if (inVerticalBounds && w >= minRowW && h in minRowH..maxRowH && !containsEditableDescendant(node)) {
+                        val label = extractNodeSummaryText(node)
+                        if (label.isNotEmpty()) {
+                            candidates.add(ListRowTarget(node, r, label))
+                        }
+                    }
+                }
+            }
+            for (i in node.childCount - 1 downTo 0) {
+                val child = node.getChild(i)
+                if (child != null) rowStack.addLast(child)
+            }
+        }
+
+        // 2. Sort strictly top-to-bottom and deduplicate overlapping wrappers within the same visual row.
+        val sorted = candidates.sortedWith(compareBy<ListRowTarget> { it.rect.top }.thenByDescending { it.rect.width() })
+        val deduped = mutableListOf<ListRowTarget>()
+        val minRowGap = (26f * density).toInt()
+        for (cand in sorted) {
+            val overlapsExisting = deduped.any { prev ->
+                val topDiff = kotlin.math.abs(prev.rect.top - cand.rect.top)
+                val overlapTop = maxOf(prev.rect.top, cand.rect.top)
+                val overlapBottom = minOf(prev.rect.bottom, cand.rect.bottom)
+                val overlapH = (overlapBottom - overlapTop).coerceAtLeast(0)
+                val minH = minOf(prev.rect.height(), cand.rect.height()).coerceAtLeast(1)
+                topDiff < minRowGap || overlapH > (minH * 0.5f)
+            }
+            if (!overlapsExisting) {
+                deduped.add(cand)
+            }
+        }
+        return deduped
+    }
+
+    private fun containsEditableDescendant(root: AccessibilityNodeInfo): Boolean {
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.addLast(root)
+        var checked = 0
+        while (stack.isNotEmpty() && checked < 25) {
+            val n = stack.removeLast()
+            checked++
+            if (n.isEditable) return true
+            for (i in 0 until n.childCount) {
+                val c = n.getChild(i)
+                if (c != null) stack.addLast(c)
+            }
+        }
+        return false
+    }
+
+    private fun extractNodeSummaryText(root: AccessibilityNodeInfo): String {
+        val parts = mutableListOf<String>()
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.addLast(root)
+        var checked = 0
+        while (stack.isNotEmpty() && checked < 30 && parts.size < 3) {
+            val n = stack.removeLast()
+            checked++
+            val t = n.text?.toString()?.trim().orEmpty()
+            val d = n.contentDescription?.toString()?.trim().orEmpty()
+            if (t.isNotEmpty() && t !in parts) parts.add(t)
+            else if (d.isNotEmpty() && d !in parts) parts.add(d)
+            for (i in n.childCount - 1 downTo 0) {
+                val c = n.getChild(i)
+                if (c != null) stack.addLast(c)
+            }
+        }
+        return parts.joinToString(" - ").trim()
     }
 
     private fun showNumberOverlay(): Pair<Boolean, String> {
@@ -271,14 +459,15 @@ class AiraPointerService : AccessibilityService() {
         val dm = resources.displayMetrics
         val screenW = dm.widthPixels
         val screenH = dm.heightPixels
-        val results = mutableListOf<NumberedTarget>()
+        val bandPx = (36f * dm.density).toInt().coerceAtLeast(1)
+        val rawTargets = mutableListOf<Pair<Rect, String>>()
         val usedCenters = mutableListOf<Pair<Int, Int>>()
 
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.addLast(root)
         var visited = 0
 
-        while (stack.isNotEmpty() && visited < 450 && results.size < 30) {
+        while (stack.isNotEmpty() && visited < 450 && rawTargets.size < 30) {
             val node = stack.removeLast()
             visited++
 
@@ -299,7 +488,7 @@ class AiraPointerService : AccessibilityService() {
                     if (!tooClose) {
                         val label = (node.text?.toString() ?: node.contentDescription?.toString() ?: "").trim()
                         usedCenters.add(cx to cy)
-                        results.add(NumberedTarget(results.size + 1, rect, label))
+                        rawTargets.add(rect to label)
                     }
                 }
             }
@@ -309,7 +498,12 @@ class AiraPointerService : AccessibilityService() {
                 if (child != null) stack.addLast(child)
             }
         }
-        return results
+
+        // Assign badges in clean top-to-bottom, left-to-right visual reading order.
+        val sorted = rawTargets.sortedWith(compareBy<Pair<Rect, String>>({ it.first.top / bandPx }, { it.first.left }))
+        return sorted.mapIndexed { idx, (rect, label) ->
+            NumberedTarget(idx + 1, rect, label)
+        }
     }
 
     private fun renderNumberOverlay(targets: List<NumberedTarget>) {
@@ -437,43 +631,48 @@ class AiraPointerService : AccessibilityService() {
 
     private fun findBestNode(root: AccessibilityNodeInfo?, query: String): AccessibilityNodeInfo? {
         if (root == null) return null
+        val rawLower = query.trim().lowercase()
         val qLower = stripUiFillerWords(query)
         val qNorm = normalize(qLower)
+        val wantsInputField = listOf("search", "type", "input", "box", "field", "message").any { rawLower.contains(it) }
 
-        var exactMatch: AccessibilityNodeInfo? = null
-        var partialMatch: AccessibilityNodeInfo? = null
+        val exactMatches = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        val partialMatches = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
 
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.addLast(root)
         var visited = 0
 
-        while (stack.isNotEmpty() && visited < 400) {
+        while (stack.isNotEmpty() && visited < 450) {
             val node = stack.removeLast()
             visited++
 
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
-            if (!node.isPassword && (text.isNotEmpty() || desc.isNotEmpty())) {
+            val skipEditable = node.isEditable && !wantsInputField
+            if (node.isVisibleToUser && !node.isPassword && !skipEditable && (text.isNotEmpty() || desc.isNotEmpty())) {
                 val tLow = text.lowercase()
                 val dLow = desc.lowercase()
                 val tNorm = normalize(tLow)
                 val dNorm = normalize(dLow)
+                val r = Rect()
+                node.getBoundsInScreen(r)
 
                 if (tLow == qLower || dLow == qLower || (qNorm.isNotEmpty() && (tNorm == qNorm || dNorm == qNorm))) {
-                    exactMatch = node
-                    break
-                }
-                if (partialMatch == null && (tLow.contains(qLower) || dLow.contains(qLower) || (qNorm.length >= 2 && (tNorm.contains(qNorm) || dNorm.contains(qNorm))))) {
-                    partialMatch = node
+                    exactMatches.add(r.top to node)
+                } else if (tLow.contains(qLower) || dLow.contains(qLower) || (qNorm.length >= 2 && (tNorm.contains(qNorm) || dNorm.contains(qNorm)))) {
+                    partialMatches.add(r.top to node)
                 }
             }
 
-            for (i in 0 until node.childCount) {
+            // Push children in reverse so stack pops in top-to-bottom visual order.
+            for (i in node.childCount - 1 downTo 0) {
                 val child = node.getChild(i)
                 if (child != null) stack.addLast(child)
             }
         }
-        return exactMatch ?: partialMatch
+        return exactMatches.minByOrNull { it.first }?.second
+            ?: partialMatches.minByOrNull { it.first }?.second
     }
 
     private fun normalize(s: String): String {
@@ -503,7 +702,7 @@ class AiraPointerService : AccessibilityService() {
             val node = stack.removeLast()
             visited++
             if (node.isEditable && !node.isPassword) return node
-            for (i in 0 until node.childCount) {
+            for (i in node.childCount - 1 downTo 0) {
                 val child = node.getChild(i)
                 if (child != null) stack.addLast(child)
             }
@@ -547,7 +746,7 @@ class AiraPointerService : AccessibilityService() {
                     }
                 }
             }
-            for (i in 0 until node.childCount) {
+            for (i in node.childCount - 1 downTo 0) {
                 val child = node.getChild(i)
                 if (child != null) stack.addLast(child)
             }
@@ -610,7 +809,7 @@ class AiraPointerService : AccessibilityService() {
                     }
                 }
             }
-            for (i in 0 until node.childCount) {
+            for (i in node.childCount - 1 downTo 0) {
                 val child = node.getChild(i)
                 if (child != null) stack.addLast(child)
             }
@@ -727,22 +926,60 @@ class AiraPointerService : AccessibilityService() {
         var instance: AiraPointerService? = null
             private set
 
+        private val LIST_ITEM_NOUNS = listOf(
+            "chat", "contact", "result", "item", "row", "person", "one", "message",
+            "video", "song", "link", "option", "profile", "account", "number",
+            "చాట్", "కాంటాక్ట్", "రిజల్ట్", "నంబర్", "దాన్ని", "పేరు"
+        )
+
+        private fun isPureNumberPhrase(input: String): Boolean {
+            val clean = input.trim().lowercase()
+            return LIST_ITEM_NOUNS.none { clean.contains(it) }
+        }
+
+        fun parseOrdinalListIndex(input: String): Int? {
+            val clean = input.trim().lowercase()
+            if (clean.isEmpty()) return null
+            val hasListNoun = LIST_ITEM_NOUNS.any { clean.contains(it) }
+            val tokens = clean.split(Regex("[\\s,._-]+")).filter { it.isNotEmpty() }
+
+            val ordinalMap = mapOf(
+                "1st" to 1, "first" to 1, "top" to 1, "మొదటి" to 1, "ఒకటో" to 1, "ఫస్ట్" to 1,
+                "2nd" to 2, "second" to 2, "రెండో" to 2, "రెండవ" to 2, "సెకండ్" to 2,
+                "3rd" to 3, "third" to 3, "మూడో" to 3, "మూడవ" to 3, "థర్డ్" to 3,
+                "4th" to 4, "fourth" to 4, "నాలుగో" to 4, "నాలుగవ" to 4, "ఫోర్త్" to 4,
+                "5th" to 5, "fifth" to 5, "ఐదో" to 5, "ఐదవ" to 5, "ఫిఫ్త్" to 5,
+                "6th" to 6, "sixth" to 6, "ఆరో" to 6,
+                "7th" to 7, "seventh" to 7, "ఏడో" to 7,
+                "8th" to 8, "eighth" to 8, "ఎనిమిదో" to 8,
+                "9th" to 9, "ninth" to 9, "తొమ్మిదో" to 9,
+                "10th" to 10, "tenth" to 10, "పదో" to 10
+            )
+            for (tok in tokens) {
+                ordinalMap[tok]?.let { return it }
+            }
+            if (hasListNoun) {
+                return parseSpokenNumber(clean)
+            }
+            return null
+        }
+
         fun parseSpokenNumber(input: String): Int? {
             val clean = input.trim().lowercase()
             Regex("\\d+").find(clean)?.value?.toIntOrNull()?.let { num ->
                 if (num in 1..30) return num
             }
             val wordMap = mapOf(
-                "one" to 1, "first" to 1, "ఒకటి" to 1, "ఒకటో" to 1, "okati" to 1,
-                "two" to 2, "second" to 2, "రెండు" to 2, "రెండో" to 2, "rendu" to 2,
-                "three" to 3, "third" to 3, "మూడు" to 3, "మూడో" to 3, "moodu" to 3,
-                "four" to 4, "fourth" to 4, "నాలుగు" to 4, "నాలుగో" to 4, "nalugu" to 4,
-                "five" to 5, "fifth" to 5, "ఐదు" to 5, "ఐదో" to 5, "aidu" to 5,
-                "six" to 6, "ఆరు" to 6, "aaru" to 6,
-                "seven" to 7, "ఏడు" to 7, "edu" to 7,
-                "eight" to 8, "ఎనిమిది" to 8, "enimidi" to 8,
-                "nine" to 9, "తొమ్మిది" to 9, "tommidi" to 9,
-                "ten" to 10, "పది" to 10, "padi" to 10
+                "one" to 1, "first" to 1, "మొదటి" to 1, "ఒకటి" to 1, "ఒకటో" to 1, "okati" to 1, "ఫస్ట్" to 1,
+                "two" to 2, "second" to 2, "రెండు" to 2, "రెండో" to 2, "rendu" to 2, "సెకండ్" to 2,
+                "three" to 3, "third" to 3, "మూడు" to 3, "మూడో" to 3, "moodu" to 3, "థర్డ్" to 3,
+                "four" to 4, "fourth" to 4, "నాలుగు" to 4, "నాలుగో" to 4, "nalugu" to 4, "ఫోర్త్" to 4,
+                "five" to 5, "fifth" to 5, "ఐదు" to 5, "ఐదో" to 5, "aidu" to 5, "ఫిఫ్త్" to 5,
+                "six" to 6, "sixth" to 6, "ఆరు" to 6, "aaru" to 6,
+                "seven" to 7, "seventh" to 7, "ఏడు" to 7, "edu" to 7,
+                "eight" to 8, "eighth" to 8, "ఎనిమిది" to 8, "enimidi" to 8,
+                "nine" to 9, "ninth" to 9, "తొమ్మిది" to 9, "tommidi" to 9,
+                "ten" to 10, "tenth" to 10, "పది" to 10, "padi" to 10
             )
             for ((k, v) in wordMap) {
                 if (clean == k || clean.contains(k)) return v
