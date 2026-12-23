@@ -243,8 +243,14 @@ class AiraPointerService : AccessibilityService() {
             return false to "For safety, please tap item $index yourself."
         }
 
-        // Tap slightly right of center to avoid profile-photo popups on the left side of WhatsApp rows.
-        val tapX = chosen.rect.left + chosen.rect.width() * 0.58f
+        // For wide list rows, tap slightly right of center (avoids left DP/checkbox & right 3-dot menu).
+        // For grid cards (Amazon/Flipkart/Gallery), tap exact center.
+        val screenW = resources.displayMetrics.widthPixels
+        val tapX = if (chosen.rect.width() >= (screenW * 0.60f).toInt()) {
+            chosen.rect.left + chosen.rect.width() * 0.56f
+        } else {
+            chosen.rect.exactCenterX()
+        }
         val tapY = chosen.rect.exactCenterY()
         val nativeClicked = chosen.node.performAction(AccessibilityNodeInfo.ACTION_CLICK) ||
             clickNodeOrParent(chosen.node)
@@ -301,17 +307,22 @@ class AiraPointerService : AccessibilityService() {
         val container = listContainers.maxByOrNull { it.first }?.second ?: root
         val containerRect = Rect()
         container.getBoundsInScreen(containerRect)
-        val minRowW = (containerRect.width().coerceAtLeast((screenW * 0.7f).toInt()) * 0.58f).toInt()
-        val minRowH = (42f * density).toInt()
-        val maxRowH = (230f * density).toInt()
-        // If we fell back to root, skip the top search/toolbar band.
+        val effectiveW = containerRect.width().coerceAtLeast((screenW * 0.7f).toInt())
+        // Support 1-column lists (WhatsApp, YouTube, Gmail, Settings, Contacts, Chrome)
+        // AND 2-column / 3-column grids (Amazon, Flipkart, Meesho, Instagram, Gallery),
+        // while still ignoring small icons (DP photos, 3-dot menus, like/share buttons < 26% width).
+        val minItemW = (effectiveW * 0.27f).toInt()
+        val minItemH = (42f * density).toInt()
+        val maxItemH = (screenH * 0.62f).toInt().coerceAtLeast((360f * density).toInt())
+        // Skip top app-bar / search-bar band when falling back to root.
         val minTopY = if (container === root) (screenH * 0.14f).toInt() else (containerRect.top - (8f * density).toInt())
+        val maxBottomY = (screenH * 0.94f).toInt()
 
         val candidates = mutableListOf<ListRowTarget>()
         val rowStack = ArrayDeque<AccessibilityNodeInfo>()
         rowStack.addLast(container)
         var visited = 0
-        while (rowStack.isNotEmpty() && visited < 550) {
+        while (rowStack.isNotEmpty() && visited < 650) {
             val node = rowStack.removeLast()
             visited++
             if (node !== container && node.isVisibleToUser && !node.isPassword && !node.isEditable) {
@@ -323,10 +334,12 @@ class AiraPointerService : AccessibilityService() {
                     node.getBoundsInScreen(r)
                     val w = r.width()
                     val h = r.height()
-                    val inVerticalBounds = r.top >= minTopY && r.bottom <= screenH + (20f * density).toInt()
-                    if (inVerticalBounds && w >= minRowW && h in minRowH..maxRowH && !containsEditableDescendant(node)) {
+                    val isFullScreenWrapper = w >= (screenW * 0.95f).toInt() && h >= (screenH * 0.60f).toInt()
+                    val inBounds = r.top >= minTopY && r.bottom <= maxBottomY && r.left >= -8 && r.right <= screenW + 12
+                    if (!isFullScreenWrapper && inBounds && w >= minItemW && h in minItemH..maxItemH && !containsEditableDescendant(node)) {
                         val label = extractNodeSummaryText(node)
-                        if (label.isNotEmpty()) {
+                        val isImageTile = cls.contains("image") || w >= (effectiveW * 0.28f).toInt() && h >= (80f * density).toInt()
+                        if (label.isNotEmpty() || isImageTile) {
                             candidates.add(ListRowTarget(node, r, label))
                         }
                     }
@@ -338,24 +351,32 @@ class AiraPointerService : AccessibilityService() {
             }
         }
 
-        // 2. Sort strictly top-to-bottom and deduplicate overlapping wrappers within the same visual row.
-        val sorted = candidates.sortedWith(compareBy<ListRowTarget> { it.rect.top }.thenByDescending { it.rect.width() })
+        // 2. Deduplicate nested wrappers / inner buttons using 2D bounding-box overlap
+        //    (keeps outer card/row while preserving side-by-side 2-column & 3-column grid cards).
+        val byAreaDesc = candidates.sortedByDescending { it.rect.width().toLong() * it.rect.height().toLong() }
         val deduped = mutableListOf<ListRowTarget>()
-        val minRowGap = (26f * density).toInt()
-        for (cand in sorted) {
+        for (cand in byAreaDesc) {
             val overlapsExisting = deduped.any { prev ->
-                val topDiff = kotlin.math.abs(prev.rect.top - cand.rect.top)
-                val overlapTop = maxOf(prev.rect.top, cand.rect.top)
-                val overlapBottom = minOf(prev.rect.bottom, cand.rect.bottom)
-                val overlapH = (overlapBottom - overlapTop).coerceAtLeast(0)
-                val minH = minOf(prev.rect.height(), cand.rect.height()).coerceAtLeast(1)
-                topDiff < minRowGap || overlapH > (minH * 0.5f)
+                val ix1 = maxOf(prev.rect.left, cand.rect.left)
+                val iy1 = maxOf(prev.rect.top, cand.rect.top)
+                val ix2 = minOf(prev.rect.right, cand.rect.right)
+                val iy2 = minOf(prev.rect.bottom, cand.rect.bottom)
+                val iw = (ix2 - ix1).coerceAtLeast(0)
+                val ih = (iy2 - iy1).coerceAtLeast(0)
+                val interArea = iw.toLong() * ih.toLong()
+                val candArea = (cand.rect.width().toLong() * cand.rect.height().toLong()).coerceAtLeast(1L)
+                val prevArea = (prev.rect.width().toLong() * prev.rect.height().toLong()).coerceAtLeast(1L)
+                val minArea = minOf(candArea, prevArea)
+                interArea * 100L >= minArea * 45L
             }
             if (!overlapsExisting) {
                 deduped.add(cand)
             }
         }
-        return deduped
+
+        // 3. Sort in exact visual reading order: top-to-bottom row band, then left-to-right.
+        val rowBandPx = (40f * density).toInt().coerceAtLeast(1)
+        return deduped.sortedWith(compareBy<ListRowTarget>({ it.rect.top / rowBandPx }, { it.rect.left }))
     }
 
     private fun containsEditableDescendant(root: AccessibilityNodeInfo): Boolean {
@@ -928,8 +949,11 @@ class AiraPointerService : AccessibilityService() {
 
         private val LIST_ITEM_NOUNS = listOf(
             "chat", "contact", "result", "item", "row", "person", "one", "message",
-            "video", "song", "link", "option", "profile", "account", "number",
-            "చాట్", "కాంటాక్ట్", "రిజల్ట్", "నంబర్", "దాన్ని", "పేరు"
+            "video", "song", "track", "link", "option", "profile", "account", "number",
+            "product", "post", "reel", "short", "shorts", "photo", "image", "picture",
+            "email", "mail", "app", "file", "channel", "card", "tile", "order", "movie",
+            "చాట్", "కాంటాక్ట్", "రిజల్ట్", "నంబర్", "దాన్ని", "పేరు",
+            "వీడియో", "పాట", "ఫోటో", "పోస్ట్", "మెయిల్", "యాప్", "ప్రొడక్ట్"
         )
 
         private fun isPureNumberPhrase(input: String): Boolean {
