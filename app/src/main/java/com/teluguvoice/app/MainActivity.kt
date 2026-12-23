@@ -2363,7 +2363,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             Spacer(Modifier.width(7.dp))
                             Text(
                                 text = "వింటోంది",
-                                color = Color(0xFF242C35),
+                                color = Color(0xFF1E293B),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -2398,12 +2398,12 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 Spacer(Modifier.height(14.dp))
 
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = Color.White,
-                    shadowElevation = 3.dp,
+                    shape = RoundedCornerShape(26.dp),
+                    color = Color(0xF5FFFFFF),
+                    shadowElevation = 6.dp,
                     modifier = Modifier
-                        .fillMaxWidth(0.9f)
-                        .border(1.dp, Color(0xFFE6ECF1), RoundedCornerShape(24.dp))
+                        .fillMaxWidth(0.88f)
+                        .border(1.dp, Color(0xFFDCE7F2), RoundedCornerShape(26.dp))
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -2416,7 +2416,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             lineHeight = 25.sp,
-                            color = Color(0xFF242C35),
+                            color = Color(0xFF1E293B),
                             textAlign = TextAlign.Center,
                             maxLines = 4
                         )
@@ -3465,21 +3465,21 @@ private fun AnimatedAiraOrb(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
-    val infinite = rememberInfiniteTransition(label = "airaLiveMascot")
+    val infinite = rememberInfiniteTransition(label = "airaMarshmallow3D")
 
-    val floatOffset by infinite.animateFloat(
-        initialValue = -5f,
-        targetValue = 5f,
+    val breathe by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "float"
+        label = "breathe"
     )
 
     val smoothRms by animateFloatAsState(
-        targetValue = if (state == OrbState.LISTENING) rmsLevel else 0f,
-        animationSpec = tween(durationMillis = 85),
+        targetValue = if (state == OrbState.LISTENING) rmsLevel.coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(durationMillis = 80),
         label = "rms"
     )
 
@@ -3487,10 +3487,20 @@ private fun AnimatedAiraOrb(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 270, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "speak"
+    )
+
+    val thinkPulse by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "think"
     )
 
     val blinkVal by infinite.animateFloat(
@@ -3498,211 +3508,433 @@ private fun AnimatedAiraOrb(
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = keyframes {
-                durationMillis = 3600
+                durationMillis = 3900
                 1f at 0
-                1f at 3260
-                0.12f at 3390
                 1f at 3520
+                0.08f at 3640
+                1f at 3770
             },
             repeatMode = RepeatMode.Restart
         ),
         label = "blink"
     )
 
-    val activeScale = when (state) {
-        OrbState.IDLE -> 1.0f
-        OrbState.LISTENING -> 1.0f + smoothRms * 0.09f
-        OrbState.THINKING -> 0.98f
-        OrbState.SPEAKING -> 1.0f + speakBounce * 0.045f
+    // Subtle cute squash-and-stretch while standing on its two chubby feet
+    val bounceY = when (state) {
+        OrbState.SPEAKING -> -speakBounce * 5f
+        OrbState.LISTENING -> -smoothRms * 4f
+        OrbState.THINKING -> -thinkPulse * 2f
+        OrbState.IDLE -> -breathe * 2.2f
+    }
+    val squashX = when (state) {
+        OrbState.SPEAKING -> 1.0f + (1f - speakBounce) * 0.035f
+        OrbState.LISTENING -> 1.0f + smoothRms * 0.045f
+        else -> 1.0f + (1f - breathe) * 0.015f
+    }
+    val squashY = when (state) {
+        OrbState.SPEAKING -> 1.0f + speakBounce * 0.04f
+        OrbState.LISTENING -> 1.0f + smoothRms * 0.05f
+        else -> 1.0f + breathe * 0.018f
     }
 
-    val highlightCol = when (mood) {
-        UserMood.HAPPY -> Color(0xFFF0F9FF)
-        UserMood.SAD, UserMood.LONELY -> Color(0xFFE6F2FC)
-        UserMood.CALM -> Color(0xFFEDF7FF)
+    // Exact warm creamy-vanilla plush 3D palette from the reference marshmallow character
+    val creamLight = Color(0xFFFFFDF7)
+    val creamMid = Color(0xFFF3E9D6)
+    val creamWarm = Color(0xFFE1D1B7)
+    val creamShadow = Color(0xFFC3AD8E)
+    val creamDeep = Color(0xFFA99172)
+    val auraColor = when (state) {
+        OrbState.LISTENING -> Color(0xFF34D399)
+        OrbState.SPEAKING -> Color(0xFFF59E0B)
+        OrbState.THINKING -> Color(0xFF818CF8)
+        OrbState.IDLE -> Color(0xFFD6C2A5)
     }
-    val midCol = when (mood) {
-        UserMood.HAPPY -> Color(0xFFC5E5FC)
-        UserMood.SAD, UserMood.LONELY -> Color(0xFFBEDAF5)
-        UserMood.CALM -> Color(0xFFC2E3FB)
-    }
-    val shadeCol = Color(0xFF9AC5E8)
-    val armShadeCol = Color(0xFFB3DAFA)
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(230.dp)
+            .size(265.dp)
             .clickable(enabled = enabled) { onClick() }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
             val cx = w / 2f
-            val cy = h * 0.46f + (floatOffset * density)
+            val baseGroundY = h * 0.875f
+            val bouncePx = bounceY * density
 
-            // Soft ambient shadow below mascot
-            drawOval(
-                brush = Brush.radialGradient(
-                    colors = listOf(Color(0x3064748B), Color(0x1064748B), Color.Transparent),
-                    center = Offset(cx, h * 0.85f),
-                    radius = w * 0.27f
-                ),
-                topLeft = Offset(cx - w * 0.25f, h * 0.80f),
-                size = androidx.compose.ui.geometry.Size(w * 0.50f, h * 0.095f)
-            )
-
-            val bw = w * 0.54f * activeScale
-            val bh = h * 0.50f * activeScale
-            val topY = cy - bh * 0.50f
-            val botY = cy + bh * 0.50f
-            val armSway = when (state) {
-                OrbState.SPEAKING -> (speakBounce - 0.5f) * 14f
-                OrbState.LISTENING -> -smoothRms * 10f
-                else -> floatOffset * 0.9f
+            // 1. Subtle studio aura behind mascot when active
+            if (state != OrbState.IDLE) {
+                val auraR = w * (0.40f + smoothRms * 0.08f + speakBounce * 0.04f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(auraColor.copy(alpha = 0.22f), auraColor.copy(alpha = 0.05f), Color.Transparent),
+                        center = Offset(cx, h * 0.48f),
+                        radius = auraR
+                    ),
+                    radius = auraR,
+                    center = Offset(cx, h * 0.48f)
+                )
             }
 
-            // Left stubby 3D arm
+            // 2. Soft grounded ambient shadow directly under both feet
+            drawOval(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x456B5740), Color(0x1E8C7355), Color.Transparent),
+                    center = Offset(cx, baseGroundY),
+                    radius = w * 0.34f
+                ),
+                topLeft = Offset(cx - w * 0.31f, baseGroundY - h * 0.045f),
+                size = androidx.compose.ui.geometry.Size(w * 0.62f, h * 0.095f)
+            )
+
+            val bw = w * 0.52f * squashX
+            val bh = h * 0.50f * squashY
+            val bodyBottomY = baseGroundY - h * 0.145f + bouncePx
+            val bodyTopY = bodyBottomY - bh
+            val bodyMidY = (bodyTopY + bodyBottomY) / 2f
+            val cornerR = bw * 0.16f
+
+            // 3. Two chubby plush legs + rounded little feet (drawn behind cylinder bottom)
+            val legW = bw * 0.27f
+            val legH = h * 0.165f
+            val legGap = bw * 0.06f
+            val leftLegX = cx - legGap - legW
+            val rightLegX = cx + legGap
+            val legTopY = bodyBottomY - bh * 0.06f
+
+            // Left leg + rounded foot
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(creamLight, creamMid, creamShadow),
+                    startX = leftLegX,
+                    endX = leftLegX + legW
+                ),
+                topLeft = Offset(leftLegX, legTopY),
+                size = androidx.compose.ui.geometry.Size(legW, legH * 0.85f),
+                cornerRadius = CornerRadius(legW * 0.32f, legW * 0.32f)
+            )
+            // Left chubby foot toe bump
+            drawOval(
+                brush = Brush.radialGradient(
+                    colors = listOf(creamLight, creamMid, creamShadow),
+                    center = Offset(leftLegX + legW * 0.38f, legTopY + legH * 0.72f),
+                    radius = legW * 0.78f
+                ),
+                topLeft = Offset(leftLegX - legW * 0.10f, legTopY + legH * 0.56f),
+                size = androidx.compose.ui.geometry.Size(legW * 1.15f, legH * 0.44f)
+            )
+
+            // Right leg + rounded foot (slightly warmer shaded side)
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(creamMid, creamWarm, creamDeep),
+                    startX = rightLegX,
+                    endX = rightLegX + legW
+                ),
+                topLeft = Offset(rightLegX, legTopY),
+                size = androidx.compose.ui.geometry.Size(legW, legH * 0.85f),
+                cornerRadius = CornerRadius(legW * 0.32f, legW * 0.32f)
+            )
+            // Right chubby foot toe bump
+            drawOval(
+                brush = Brush.radialGradient(
+                    colors = listOf(creamMid, creamWarm, creamShadow),
+                    center = Offset(rightLegX + legW * 0.42f, legTopY + legH * 0.72f),
+                    radius = legW * 0.78f
+                ),
+                topLeft = Offset(rightLegX - legW * 0.04f, legTopY + legH * 0.56f),
+                size = androidx.compose.ui.geometry.Size(legW * 1.14f, legH * 0.44f)
+            )
+
+            // Cast shadow from body onto top of both legs (gives real 3D overhang depth)
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color(0x457C6447), Color.Transparent),
+                    startY = bodyBottomY - bh * 0.03f,
+                    endY = bodyBottomY + legH * 0.34f
+                ),
+                topLeft = Offset(leftLegX, bodyBottomY - bh * 0.03f),
+                size = androidx.compose.ui.geometry.Size((rightLegX + legW) - leftLegX, legH * 0.36f),
+                cornerRadius = CornerRadius(legW * 0.2f, legW * 0.2f)
+            )
+
+            // 4. Two cute rounded hanging side arms (gently animated when talking/listening)
+            val armWave = when (state) {
+                OrbState.SPEAKING -> (speakBounce - 0.5f) * 14f * density
+                OrbState.LISTENING -> -smoothRms * 10f * density
+                else -> breathe * 2.5f * density
+            }
             val leftArm = Path().apply {
-                moveTo(cx - bw * 0.44f, cy + bh * 0.02f)
+                moveTo(cx - bw * 0.46f, bodyMidY + bh * 0.04f)
                 cubicTo(
-                    cx - bw * 0.63f, cy + bh * 0.14f + armSway,
-                    cx - bw * 0.60f, cy + bh * 0.30f + armSway,
-                    cx - bw * 0.41f, cy + bh * 0.24f
+                    cx - bw * 0.66f, bodyMidY + bh * 0.14f + armWave,
+                    cx - bw * 0.68f, bodyBottomY - bh * 0.02f + armWave,
+                    cx - bw * 0.52f, bodyBottomY - bh * 0.01f + armWave * 0.5f
+                )
+                cubicTo(
+                    cx - bw * 0.44f, bodyBottomY - bh * 0.02f,
+                    cx - bw * 0.42f, bodyMidY + bh * 0.20f,
+                    cx - bw * 0.44f, bodyMidY + bh * 0.06f
                 )
                 close()
             }
             drawPath(
                 path = leftArm,
                 brush = Brush.radialGradient(
-                    colors = listOf(highlightCol, armShadeCol, shadeCol),
-                    center = Offset(cx - bw * 0.52f, cy + bh * 0.12f + armSway),
-                    radius = bw * 0.26f
+                    colors = listOf(creamLight, creamMid, creamShadow),
+                    center = Offset(cx - bw * 0.56f, bodyMidY + bh * 0.22f + armWave * 0.5f),
+                    radius = bw * 0.28f
                 )
             )
 
-            // Right stubby 3D arm
             val rightArm = Path().apply {
-                moveTo(cx + bw * 0.44f, cy + bh * 0.02f)
+                moveTo(cx + bw * 0.46f, bodyMidY + bh * 0.04f)
                 cubicTo(
-                    cx + bw * 0.63f, cy + bh * 0.14f - armSway,
-                    cx + bw * 0.60f, cy + bh * 0.30f - armSway,
-                    cx + bw * 0.41f, cy + bh * 0.24f
+                    cx + bw * 0.66f, bodyMidY + bh * 0.14f - armWave,
+                    cx + bw * 0.68f, bodyBottomY - bh * 0.02f - armWave,
+                    cx + bw * 0.52f, bodyBottomY - bh * 0.01f - armWave * 0.5f
+                )
+                cubicTo(
+                    cx + bw * 0.44f, bodyBottomY - bh * 0.02f,
+                    cx + bw * 0.42f, bodyMidY + bh * 0.20f,
+                    cx + bw * 0.44f, bodyMidY + bh * 0.06f
                 )
                 close()
             }
             drawPath(
                 path = rightArm,
                 brush = Brush.radialGradient(
-                    colors = listOf(highlightCol, armShadeCol, shadeCol),
-                    center = Offset(cx + bw * 0.50f, cy + bh * 0.12f - armSway),
-                    radius = bw * 0.26f
+                    colors = listOf(creamMid, creamWarm, creamDeep),
+                    center = Offset(cx + bw * 0.54f, bodyMidY + bh * 0.22f - armWave * 0.5f),
+                    radius = bw * 0.28f
                 )
             )
 
-            // Chubby pear-like 3D body silhouette with cute bottom feet bumps
+            // 5. Main 3D Marshmallow Cylinder Body (exact cylindrical silhouette with soft rounded top & bottom)
+            val bodyLeft = cx - bw / 2f
             val bodyPath = Path().apply {
-                moveTo(cx, topY)
-                // Top-right curve down to right hip
+                // Top curved cap edge
+                moveTo(bodyLeft + cornerR, bodyTopY + bh * 0.03f)
                 cubicTo(
-                    cx + bw * 0.38f, topY,
-                    cx + bw * 0.48f, cy - bh * 0.14f,
-                    cx + bw * 0.47f, cy + bh * 0.12f
+                    cx - bw * 0.20f, bodyTopY - bh * 0.03f,
+                    cx + bw * 0.20f, bodyTopY - bh * 0.03f,
+                    bodyLeft + bw - cornerR, bodyTopY + bh * 0.03f
                 )
-                // Right hip to right foot
+                // Top-right shoulder
                 cubicTo(
-                    cx + bw * 0.46f, botY - bh * 0.04f,
-                    cx + bw * 0.28f, botY + bh * 0.03f,
-                    cx + bw * 0.14f, botY
+                    bodyLeft + bw, bodyTopY + bh * 0.055f,
+                    bodyLeft + bw, bodyTopY + bh * 0.14f,
+                    bodyLeft + bw, bodyTopY + bh * 0.22f
                 )
-                // Center bottom dimple between feet
+                // Right vertical plush wall (very gentle organic curve)
                 cubicTo(
-                    cx + bw * 0.05f, botY - bh * 0.02f,
-                    cx - bw * 0.05f, botY - bh * 0.02f,
-                    cx - bw * 0.14f, botY
+                    bodyLeft + bw + bw * 0.01f, bodyMidY,
+                    bodyLeft + bw, bodyBottomY - bh * 0.18f,
+                    bodyLeft + bw - bw * 0.01f, bodyBottomY - bh * 0.12f
                 )
-                // Left foot to left hip
+                // Bottom-right rounded edge
                 cubicTo(
-                    cx - bw * 0.28f, botY + bh * 0.03f,
-                    cx - bw * 0.46f, botY - bh * 0.04f,
-                    cx - bw * 0.47f, cy + bh * 0.12f
+                    bodyLeft + bw - bw * 0.02f, bodyBottomY - bh * 0.01f,
+                    cx + bw * 0.24f, bodyBottomY + bh * 0.025f,
+                    cx, bodyBottomY + bh * 0.025f
                 )
-                // Left hip back to top crown
+                // Bottom-left rounded edge
                 cubicTo(
-                    cx - bw * 0.48f, cy - bh * 0.14f,
-                    cx - bw * 0.38f, topY,
-                    cx, topY
+                    cx - bw * 0.24f, bodyBottomY + bh * 0.025f,
+                    bodyLeft + bw * 0.02f, bodyBottomY - bh * 0.01f,
+                    bodyLeft + bw * 0.01f, bodyBottomY - bh * 0.12f
+                )
+                // Left vertical plush wall
+                cubicTo(
+                    bodyLeft, bodyBottomY - bh * 0.18f,
+                    bodyLeft - bw * 0.01f, bodyMidY,
+                    bodyLeft, bodyTopY + bh * 0.22f
+                )
+                // Top-left shoulder
+                cubicTo(
+                    bodyLeft, bodyTopY + bh * 0.14f,
+                    bodyLeft, bodyTopY + bh * 0.055f,
+                    bodyLeft + cornerR, bodyTopY + bh * 0.03f
                 )
                 close()
             }
 
-            // Base 3D matte clay shading
+            // Cylindrical 3D horizontal light wrap (bright warm ivory left -> soft cream center -> deep taupe shadow right)
             drawPath(
                 path = bodyPath,
-                brush = Brush.radialGradient(
-                    colors = listOf(highlightCol, midCol, shadeCol),
-                    center = Offset(cx - bw * 0.16f, cy - bh * 0.24f),
-                    radius = bw * 0.92f
+                brush = Brush.horizontalGradient(
+                    colorStops = arrayOf(
+                        0.0f to creamLight,
+                        0.28f to Color(0xFFFAF4E8),
+                        0.60f to creamMid,
+                        0.85f to creamWarm,
+                        1.0f to creamShadow
+                    ),
+                    startX = bodyLeft,
+                    endX = bodyLeft + bw
                 )
             )
 
-            // Soft rim light on top-left
+            // Bottom subtle under-belly 3D curvature shadow
             drawPath(
                 path = bodyPath,
-                brush = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.50f), Color.Transparent),
-                    center = Offset(cx - bw * 0.22f, topY + bh * 0.18f),
-                    radius = bw * 0.36f
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.Transparent, Color.Transparent, Color(0x368C7355)),
+                    startY = bodyTopY + bh * 0.55f,
+                    endY = bodyBottomY + bh * 0.03f
                 )
             )
 
-            // Eyes (shift slightly up when thinking, blink naturally)
-            val eyeColor = Color(0xFF263344)
-            val eyeShiftY = if (state == OrbState.THINKING) -bh * 0.05f else 0f
-            val eyeW = bw * 0.105f
-            val eyeH = (bh * 0.145f) * blinkVal
-            val eyeY = cy - bh * 0.06f + eyeShiftY - eyeH / 2f
-            val eyeX = bw * 0.185f
-
+            // Distinct 3D flat-ish marshmallow top plane highlight (makes it unmistakably cylindrical!)
             drawOval(
-                color = eyeColor,
-                topLeft = Offset(cx - eyeX - eyeW / 2f, eyeY),
-                size = androidx.compose.ui.geometry.Size(eyeW, eyeH)
-            )
-            drawOval(
-                color = eyeColor,
-                topLeft = Offset(cx + eyeX - eyeW / 2f, eyeY),
-                size = androidx.compose.ui.geometry.Size(eyeW, eyeH)
+                brush = Brush.linearGradient(
+                    colors = listOf(creamLight, Color(0xFFF6EFE1), creamWarm.copy(alpha = 0.7f)),
+                    start = Offset(bodyLeft + bw * 0.12f, bodyTopY),
+                    end = Offset(bodyLeft + bw * 0.88f, bodyTopY + bh * 0.15f)
+                ),
+                topLeft = Offset(bodyLeft + bw * 0.055f, bodyTopY + bh * 0.002f),
+                size = androidx.compose.ui.geometry.Size(bw * 0.89f, bh * 0.145f)
             )
 
-            // Tiny white eye sparkle when not blinking
-            if (blinkVal > 0.5f) {
-                val spR = eyeW * 0.18f
-                drawCircle(Color.White.copy(alpha = 0.7f), spR, Offset(cx - eyeX - eyeW * 0.16f, eyeY + eyeH * 0.28f))
-                drawCircle(Color.White.copy(alpha = 0.7f), spR, Offset(cx + eyeX - eyeW * 0.16f, eyeY + eyeH * 0.28f))
+            // Subtle soft plush rim highlight along left edge
+            drawPath(
+                path = bodyPath,
+                brush = Brush.horizontalGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.55f), Color.Transparent, Color(0x1F6B5740)),
+                    startX = bodyLeft,
+                    endX = bodyLeft + bw
+                ),
+                style = Stroke(width = 1.4f * density)
+            )
+
+            // 6. Recessed Glossy Black 3D Bead Eyes (exact proportions & button shine from photo!)
+            val eyeShiftX = if (state == OrbState.THINKING) bw * 0.03f else 0f
+            val eyeShiftY = when (state) {
+                OrbState.THINKING -> -bh * 0.04f
+                OrbState.LISTENING -> -bh * 0.01f
+                else -> 0f
+            }
+            val eyeX = bw * 0.21f
+            val eyeCenterY = bodyTopY + bh * 0.435f + eyeShiftY
+            val eyeScale = if (state == OrbState.LISTENING) 1.09f else 1.0f
+            val eyeR = bw * 0.082f * eyeScale
+
+            if (mood == UserMood.HAPPY && state == OrbState.IDLE && blinkVal > 0.5f) {
+                // Joyful cute curved (^ ^) eyes
+                val arcW = eyeR * 2.1f
+                val arcH = eyeR * 1.4f
+                listOf(-eyeX, eyeX).forEach { ox ->
+                    drawArc(
+                        color = Color(0xFF141210),
+                        startAngle = 200f,
+                        sweepAngle = 140f,
+                        useCenter = false,
+                        topLeft = Offset(cx + ox - arcW / 2f, eyeCenterY - arcH * 0.35f),
+                        size = androidx.compose.ui.geometry.Size(arcW, arcH),
+                        style = Stroke(width = 3.8f * density, cap = StrokeCap.Round)
+                    )
+                }
+            } else {
+                listOf(-eyeX, eyeX).forEach { ox ->
+                    val ex = cx + ox + eyeShiftX
+                    val ey = eyeCenterY
+                    // Soft plush indented socket shadow around each bead eye
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0x528A7358), Color(0x20A68F72), Color.Transparent),
+                            center = Offset(ex, ey + eyeR * 0.12f),
+                            radius = eyeR * 1.55f
+                        ),
+                        radius = eyeR * 1.55f,
+                        center = Offset(ex, ey + eyeR * 0.12f)
+                    )
+                    // Glossy jet-black 3D glass bead eye
+                    val curEyeH = (eyeR * 2f) * blinkVal
+                    drawOval(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF2B2B2E), Color(0xFF0A0A0C), Color(0xFF000000)),
+                            center = Offset(ex - eyeR * 0.25f, ey - eyeR * 0.25f),
+                            radius = eyeR * 1.35f
+                        ),
+                        topLeft = Offset(ex - eyeR, ey - curEyeH / 2f),
+                        size = androidx.compose.ui.geometry.Size(eyeR * 2f, curEyeH)
+                    )
+                    // Crisp glossy studio reflection on each black bead
+                    if (blinkVal > 0.45f) {
+                        drawOval(
+                            color = Color.White.copy(alpha = 0.92f),
+                            topLeft = Offset(ex - eyeR * 0.56f, ey - eyeR * 0.56f),
+                            size = androidx.compose.ui.geometry.Size(eyeR * 0.48f, eyeR * 0.36f)
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.32f),
+                            radius = eyeR * 0.16f,
+                            center = Offset(ex + eyeR * 0.36f, ey + eyeR * 0.42f)
+                        )
+                    }
+                }
             }
 
-            // Animated smile / speaking mouth
-            val mouthY = cy + bh * 0.055f + eyeShiftY * 0.5f
-            val mouthW = bw * 0.16f
-            if (state == OrbState.SPEAKING) {
-                val openH = bh * (0.06f + speakBounce * 0.07f)
-                drawOval(
-                    color = eyeColor,
-                    topLeft = Offset(cx - mouthW * 0.38f, mouthY - openH * 0.2f),
-                    size = androidx.compose.ui.geometry.Size(mouthW * 0.76f, openH)
-                )
-            } else {
-                val smileH = if (mood == UserMood.SAD || mood == UserMood.LONELY) bh * 0.04f else bh * 0.085f
-                drawArc(
-                    color = eyeColor,
-                    startAngle = 15f,
-                    sweepAngle = 150f,
-                    useCenter = false,
-                    topLeft = Offset(cx - mouthW / 2f, mouthY - smileH / 2f),
-                    size = androidx.compose.ui.geometry.Size(mouthW, smileH),
-                    style = Stroke(width = 4.2f * density, cap = StrokeCap.Round)
-                )
+            // Optional soft warm rosy cheeks when happy or speaking
+            if (mood == UserMood.HAPPY || state == OrbState.SPEAKING) {
+                val blushY = eyeCenterY + bh * 0.105f
+                val blushX = bw * 0.285f
+                listOf(-blushX, blushX).forEach { ox ->
+                    drawOval(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0x4DF28B82), Color.Transparent),
+                            center = Offset(cx + ox, blushY),
+                            radius = bw * 0.095f
+                        ),
+                        topLeft = Offset(cx + ox - bw * 0.09f, blushY - bh * 0.045f),
+                        size = androidx.compose.ui.geometry.Size(bw * 0.18f, bh * 0.09f)
+                    )
+                }
+            }
+
+            // 7. Cute thick black stitched smile (exact curve from photo) + animated talking/thinking mouth
+            val mouthY = bodyTopY + bh * 0.535f + eyeShiftY * 0.5f
+            val mouthW = bw * 0.21f
+            when (state) {
+                OrbState.SPEAKING -> {
+                    val openH = bh * (0.06f + speakBounce * 0.075f)
+                    val mW = mouthW * 0.72f
+                    val mTop = mouthY - openH * 0.20f
+                    drawOval(
+                        color = Color(0xFF141210),
+                        topLeft = Offset(cx - mW / 2f, mTop),
+                        size = androidx.compose.ui.geometry.Size(mW, openH)
+                    )
+                    drawOval(
+                        color = Color(0xFFF28B82),
+                        topLeft = Offset(cx - mW * 0.27f, mTop + openH * 0.52f),
+                        size = androidx.compose.ui.geometry.Size(mW * 0.54f, openH * 0.40f)
+                    )
+                }
+                OrbState.THINKING -> {
+                    drawOval(
+                        color = Color(0xFF141210),
+                        topLeft = Offset(cx - mouthW * 0.15f + eyeShiftX * 0.6f, mouthY - bh * 0.01f),
+                        size = androidx.compose.ui.geometry.Size(mouthW * 0.30f, bh * 0.045f)
+                    )
+                    val dotX = cx + bw * 0.52f
+                    val dotY = bodyTopY + bh * 0.08f
+                    drawCircle(creamShadow.copy(alpha = 0.6f + thinkPulse * 0.3f), 3.5f * density, Offset(dotX - 6f * density, dotY + 8f * density))
+                    drawCircle(creamWarm.copy(alpha = 0.9f), 5.5f * density, Offset(dotX + 6f * density, dotY - 2f * density))
+                }
+                else -> {
+                    val smileH = if (mood == UserMood.SAD || mood == UserMood.LONELY) bh * 0.035f else bh * 0.095f
+                    drawArc(
+                        color = Color(0xFF141210),
+                        startAngle = 16f,
+                        sweepAngle = 148f,
+                        useCenter = false,
+                        topLeft = Offset(cx - mouthW / 2f, mouthY - smileH / 2f),
+                        size = androidx.compose.ui.geometry.Size(mouthW, smileH),
+                        style = Stroke(width = 4.2f * density, cap = StrokeCap.Round)
+                    )
+                }
             }
         }
     }
