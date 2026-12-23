@@ -280,6 +280,10 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     var floatingMicModeEnabled by remember {
         mutableStateOf(prefs.getBoolean("floating_mic_mode", false))
     }
+    var autoStartLiveOnOpen by remember {
+        mutableStateOf(prefs.getBoolean("auto_start_live_on_open", false))
+    }
+    var didAutoStartLive by remember { mutableStateOf(false) }
 
     var statusText by remember { mutableStateOf("మాట్లాడటానికి గోళం నొక్కండి") }
     var isListening by remember { mutableStateOf(false) }
@@ -1572,6 +1576,14 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
 
     LaunchedEffect(Unit) {
         startLiveCallRef = { startLiveVoiceCall() }
+        if (autoStartLiveOnOpen && !didAutoStartLive && !liveVoiceActive && !showStartupSetupDialog) {
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (hasMic && !AiraSafety.isPhoneLocked(context)) {
+                didAutoStartLive = true
+                delay(450L)
+                startLiveVoiceCall()
+            }
+        }
     }
 
     fun handleCommand(rawText: String) {
@@ -2993,6 +3005,20 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                     prefs.edit().putBoolean("floating_mic_mode", false).apply()
                                     FloatingMicService.stop(context)
                                 }
+                            }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("⚡ Auto-start Live Call on open")
+                        Switch(
+                            checked = autoStartLiveOnOpen,
+                            onCheckedChange = { enable ->
+                                autoStartLiveOnOpen = enable
+                                prefs.edit().putBoolean("auto_start_live_on_open", enable).apply()
                             }
                         )
                     }
