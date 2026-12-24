@@ -283,6 +283,15 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     var autoStartLiveOnOpen by remember {
         mutableStateOf(prefs.getBoolean("auto_start_live_on_open", false))
     }
+    var userGeminiApiKeyInput by remember {
+        mutableStateOf(AiraByokPrefs.getUserApiKey(context))
+    }
+    var byokStatusNote by remember {
+        mutableStateOf(
+            if (AiraByokPrefs.hasUserApiKey(context)) "Direct Mode ON (No Cloudflare)"
+            else "Default Worker Mode"
+        )
+    }
     var didAutoStartLive by remember { mutableStateOf(false) }
 
     var statusText by remember { mutableStateOf("మాట్లాడటానికి గోళం నొక్కండి") }
@@ -3058,6 +3067,56 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                 prefs.edit().putBoolean("auto_start_live_on_open", enable).apply()
                             }
                         )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        "🔑 Own Gemini API Key (No Cloudflare)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF1F2937)
+                    )
+                    Text(
+                        byokStatusNote,
+                        fontSize = 11.sp,
+                        color = if (AiraByokPrefs.hasUserApiKey(context)) Color(0xFF059669) else Color(0xFF6B7280)
+                    )
+                    OutlinedTextField(
+                        value = userGeminiApiKeyInput,
+                        onValueChange = { userGeminiApiKeyInput = it },
+                        singleLine = true,
+                        placeholder = { Text("Paste free Gemini API key (AIza...)", fontSize = 12.sp) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TextButton(
+                            onClick = {
+                                val aiUrl = "https:" + "//" + "aistudio.google.com/apikey"
+                                startIntentViaServiceOrContext(context, Intent(Intent.ACTION_VIEW, Uri.parse(aiUrl)))
+                            }
+                        ) {
+                            Text("Get Free Key", fontSize = 11.sp)
+                        }
+                        TextButton(
+                            onClick = {
+                                val cleanKey = userGeminiApiKeyInput.trim()
+                                AiraByokPrefs.setUserApiKey(context, cleanKey)
+                                byokStatusNote = if (cleanKey.length >= 10) "Direct Mode ON (No Cloudflare)" else "Key too short (using Worker)"
+                            }
+                        ) {
+                            Text("Save", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(
+                            onClick = {
+                                userGeminiApiKeyInput = ""
+                                AiraByokPrefs.setUserApiKey(context, "")
+                                byokStatusNote = "Default Worker Mode"
+                            }
+                        ) {
+                            Text("Clear", fontSize = 11.sp, color = Color(0xFFDC2626))
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
