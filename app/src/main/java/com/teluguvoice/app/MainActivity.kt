@@ -1224,15 +1224,22 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
 
     LaunchedEffect(Unit) {
         processNextQueueRef = { processNextQueuedCommand() }
+        AiraPointerService.onStopAgentClicked = {
+            mainHandler.post {
+                liveManager.stop()
+                AiraPointerService.instance?.hideStatusPill()
+            }
+        }
     }
 
     fun handleLiveToolCall(callId: String, name: String, args: JSONObject) {
         mainHandler.post {
         val dedupeKey = "$name:${args.toString()}"
         val nowMs = System.currentTimeMillis()
+        val dedupeWindowMs = if (name == "screen_action") 900L else 2_500L
         if (name in listOf("open_app", "screen_action", "open_whatsapp_chat") &&
             dedupeKey == lastLiveToolKey &&
-            (nowMs - lastLiveToolTimeMs) < 3_000L
+            (nowMs - lastLiveToolTimeMs) < dedupeWindowMs
         ) {
             liveManager.sendToolResponse(callId, name, JSONObject().put("status", "already_executed_recently"))
             return@post
@@ -1424,19 +1431,38 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             .put("instruction", "Tell user in Telugu: 'దయచేసి Settings లో Aira Screen Control (Accessibility) ఆన్ చేయండి.'")
                     )
                 } else {
+                    val actLow = action.lowercase()
+                    when (actLow) {
+                        "tap", "tap_item", "tap_number" -> svc.showStatusPill("Tapping...", android.graphics.Color.parseColor("#60A5FA"))
+                        "type" -> svc.showStatusPill("Typing...", android.graphics.Color.parseColor("#A78BFA"))
+                        "scroll_down", "scroll_up", "scroll_left", "scroll_right" -> svc.showStatusPill("Scrolling...", android.graphics.Color.parseColor("#38BDF8"))
+                        "read_screen", "read" -> svc.showStatusPill("Reading...", android.graphics.Color.parseColor("#FBBF24"))
+                        "press_enter", "enter", "submit" -> svc.showStatusPill("Searching...", android.graphics.Color.parseColor("#34D399"))
+                        "take_photo", "shutter" -> svc.showStatusPill("Camera...", android.graphics.Color.parseColor("#34D399"))
+                    }
                     val (ok, replyMsg) = svc.executeAction(action, target)
                     if (ok) {
                         AiraSafety.logActivity("Pointer: $action $target".trim())
+                        if (actLow != "read_screen" && actLow != "read") {
+                            svc.showStatusPill("Done", android.graphics.Color.parseColor("#34D399"))
+                        }
                     } else {
                         AiraSafety.logActivity("Pointer FAIL ($action): $replyMsg")
+                        val isSafetyPause = replyMsg.contains("safety", ignoreCase = true) || replyMsg.contains("blocked", ignoreCase = true)
+                        if (isSafetyPause) {
+                            svc.showStatusPill("Your turn", android.graphics.Color.parseColor("#F59E0B"))
+                        }
                     }
-                    liveManager.sendToolResponse(
-                        callId,
-                        name,
-                        JSONObject()
-                            .put("status", if (ok) "ok" else "failed")
-                            .put("instruction", "Tell user in Telugu briefly: '$replyMsg'")
-                    )
+                    val respObj = JSONObject()
+                        .put("status", if (ok) "ok" else "failed")
+                    if (actLow == "read_screen" || actLow == "read") {
+                        respObj.put("screen_text", replyMsg)
+                        respObj.put("instruction", "Use screen_text to answer the user accurately in English (or Telugu only if requested), e.g., recommend the best option or cheapest ride with exact price/rating.")
+                    } else {
+                        respObj.put("result", replyMsg)
+                        respObj.put("instruction", "Continue with the next step if the user gave a multi-step command, or reply briefly: '$replyMsg'")
+                    }
+                    liveManager.sendToolResponse(callId, name, respObj)
                 }
             }
             else -> {
