@@ -246,8 +246,16 @@ class AiraPointerService : AccessibilityService() {
             }
             "take_photo", "shutter", "capture_photo" -> {
                 showStatusPill("Taking photo...", Color.parseColor("#34D399"))
+                // If camera is still launching from Aira, wait briefly so we never tap Aira's own UI.
+                waitForCameraReady(maxWaitMs = 1500L)
                 val ok = tapCameraShutter()
                 ok to if (ok) "Captured photo." else "Could not find camera shutter button."
+            }
+            "switch_camera", "selfie_camera", "front_camera", "flip_camera" -> {
+                showStatusPill("Switching camera...", Color.parseColor("#60A5FA"))
+                waitForCameraReady(maxWaitMs = 1500L)
+                val ok = tapSwitchCameraButton()
+                ok to if (ok) "Switched camera." else "Could not find camera switch button."
             }
             "hide_pill" -> {
                 hideStatusPill()
@@ -1100,33 +1108,68 @@ class AiraPointerService : AccessibilityService() {
         return performTap(dm.widthPixels * 0.90f, dm.heightPixels * 0.92f)
     }
 
+    private fun waitForCameraReady(maxWaitMs: Long) {
+        val camPkgHints = listOf(
+            "camera", "opencamera", "gcamin", "camerahal",
+            "miui.camera", "sec.android.app.camera", "oneplus.camera",
+            "oplus.camera", "oppo.camera", "vivo.camera", "motorola.camera",
+            "googlecamera", "nothing.camera", "transsion.camera", "asus.camera"
+        )
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < maxWaitMs) {
+            val pkg = getActiveAppRoot()?.packageName?.toString().orEmpty().lowercase()
+            if (camPkgHints.any { pkg.contains(it) }) {
+                try { Thread.sleep(380L) } catch (_: InterruptedException) {}
+                return
+            }
+            try { Thread.sleep(150L) } catch (_: InterruptedException) {}
+        }
+    }
+
     private fun tapCameraShutter(): Boolean {
         val root = getActiveAppRoot()
         val dm = resources.displayMetrics
-        val minY = (dm.heightPixels * 0.62f).toInt()
+        val minY = (dm.heightPixels * 0.56f).toInt()
+        val maxY = (dm.heightPixels * 0.96f).toInt()
+        val centerMinX = (dm.widthPixels * 0.25f).toInt()
+        val centerMaxX = (dm.widthPixels * 0.75f).toInt()
+
+        var bestNodeRect: Rect? = null
+        var bestScore = 0
         if (root != null) {
             val stack = ArrayDeque<AccessibilityNodeInfo>()
             stack.addLast(root)
             var visited = 0
-            while (stack.isNotEmpty() && visited < 550) {
+            while (stack.isNotEmpty() && visited < 800) {
                 val node = stack.removeLast()
                 visited++
                 if (node.isVisibleToUser && !node.isPassword) {
                     val r = Rect()
                     node.getBoundsInScreen(r)
-                    if (r.top >= minY) {
+                    if (r.top >= minY && r.bottom <= maxY && r.width() >= 48 && r.height() >= 48) {
                         val id = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
                         val d = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
                         val t = node.text?.toString()?.trim().orEmpty().lowercase()
-                        val isShutterId = id.contains("shutter") || id.contains("capture") || id.contains("take_photo") || id.contains("photo_btn")
-                        val isShutterDesc = d.contains("take photo") || d.contains("shutter") || d.contains("capture") || d == "photo" || t == "shutter"
-                        if (isShutterId || isShutterDesc) {
-                            val ok = clickNodeOrParent(node)
-                            if (ok) {
-                                showPointerPulse(r.exactCenterX(), r.exactCenterY())
-                                return true
-                            }
-                            return performTap(r.exactCenterX(), r.exactCenterY())
+                        val inCenter = r.centerX() in centerMinX..centerMaxX
+
+                        // Covers Samsung One UI, Xiaomi/Redmi/POCO, Vivo/iQOO, Oppo/Realme/OnePlus, Pixel, Motorola, Nothing, Infinix/Tecno.
+                        val isIdShutter = id.contains("shutter") || id.contains("capture") ||
+                            id.contains("take_photo") || id.contains("photo_btn") ||
+                            id.contains("normal_center_button") || id.contains("center_button") ||
+                            id.contains("btn_shutter") || id.contains("iv_shutter")
+                        val isDescShutter = d.contains("take photo") || d.contains("take a photo") ||
+                            d.contains("take picture") || d.contains("shutter") || d.contains("capture") ||
+                            d.contains("ఫోటో తీ") || d == "photo" || t == "shutter"
+
+                        val score = when {
+                            isIdShutter && inCenter -> 100
+                            isDescShutter && inCenter -> 96
+                            isIdShutter || isDescShutter -> 80
+                            else -> 0
+                        }
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestNodeRect = r
                         }
                     }
                 }
@@ -1136,8 +1179,92 @@ class AiraPointerService : AccessibilityService() {
                 }
             }
         }
-        // Fallback: standard bottom-center shutter button position
-        return performTap(dm.widthPixels * 0.50f, dm.heightPixels * 0.84f)
+        val targetRect = bestNodeRect
+        if (targetRect != null) {
+            return performTap(targetRect.exactCenterX(), targetRect.exactCenterY())
+        }
+        // Universal Android Camera fallback: bottom-center shutter area.
+        return performTap(dm.widthPixels * 0.50f, dm.heightPixels * 0.82f)
+    }
+
+    private fun tapSwitchCameraButton(): Boolean {
+        val root = getActiveAppRoot()
+        val dm = resources.displayMetrics
+        val minY = (dm.heightPixels * 0.55f).toInt()
+        val maxY = (dm.heightPixels * 0.96f).toInt()
+        val leftSideMax = (dm.widthPixels * 0.36f).toInt()
+        val rightSideMin = (dm.widthPixels * 0.64f).toInt()
+
+        var bestRect: Rect? = null
+        var bestScore = 0
+        var sideIconFallback: Rect? = null
+        var sideIconScore = 0
+
+        if (root != null) {
+            val stack = ArrayDeque<AccessibilityNodeInfo>()
+            stack.addLast(root)
+            var visited = 0
+            while (stack.isNotEmpty() && visited < 800) {
+                val node = stack.removeLast()
+                visited++
+                if (node.isVisibleToUser && !node.isPassword) {
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    if (r.width() >= 36 && r.height() >= 36 && r.top >= (dm.heightPixels * 0.05f).toInt() && r.bottom <= maxY) {
+                        val id = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+                        val d = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
+                        val t = node.text?.toString()?.trim().orEmpty().lowercase()
+
+                        // Covers Samsung, Xiaomi/Redmi/POCO, Vivo/iQOO, Oppo/Realme/OnePlus, Pixel, Motorola, Nothing, Infinix/Tecno.
+                        val isIdSwitch = id.contains("camera_picker") || id.contains("camera_switch") ||
+                            id.contains("switch_camera") || id.contains("switch_lens") ||
+                            id.contains("facing") || id.contains("flip") ||
+                            id.contains("front_back") || id.contains("btn_switch") ||
+                            id.contains("iv_switch") || id.contains("toggle_camera")
+                        val isDescSwitch = d.contains("switch camera") || d.contains("front camera") ||
+                            d.contains("rear camera") || d.contains("back camera") || d.contains("selfie") ||
+                            d.contains("flip camera") || d.contains("switch to front") || d.contains("switch to back") ||
+                            d.contains("rotate camera") || d.contains("change camera") ||
+                            d.contains("ఫ్రంట్") || d.contains("సెల్ఫీ") || t.contains("switch camera")
+
+                        val score = when {
+                            isIdSwitch && r.top >= minY -> 100
+                            isDescSwitch && r.top >= minY -> 96
+                            isIdSwitch || isDescSwitch -> 85
+                            else -> 0
+                        }
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestRect = r
+                        }
+
+                        // Secondary heuristic for brands whose camera icons omit labels: clickable side button in bottom shutter row
+                        if (node.isClickable && r.top >= (dm.heightPixels * 0.72f).toInt() && r.bottom <= (dm.heightPixels * 0.92f).toInt()) {
+                            val isSide = r.centerX() >= rightSideMin || r.centerX() <= leftSideMax
+                            val notGallery = !d.contains("gallery") && !d.contains("preview") && !d.contains("thumbnail") &&
+                                !id.contains("thumb") && !id.contains("gallery") && !id.contains("preview")
+                            if (isSide && notGallery && r.width() in 44..(dm.widthPixels * 0.25f).toInt()) {
+                                val pref = if (r.centerX() >= rightSideMin) 2 else 1
+                                if (pref > sideIconScore) {
+                                    sideIconScore = pref
+                                    sideIconFallback = r
+                                }
+                            }
+                        }
+                    }
+                }
+                for (i in node.childCount - 1 downTo 0) {
+                    val child = node.getChild(i)
+                    if (child != null) stack.addLast(child)
+                }
+            }
+        }
+        val target = bestRect ?: sideIconFallback
+        if (target != null) {
+            return performTap(target.exactCenterX(), target.exactCenterY())
+        }
+        // Final universal fallback: bottom-right flip icon position.
+        return performTap(dm.widthPixels * 0.78f, dm.heightPixels * 0.82f)
     }
 
     fun showStatusPill(statusText: String, dotColor: Int = Color.parseColor("#34D399")) {
