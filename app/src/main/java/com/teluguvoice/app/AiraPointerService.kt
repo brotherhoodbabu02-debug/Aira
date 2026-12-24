@@ -45,6 +45,13 @@ class AiraPointerService : AccessibilityService() {
         val label: String
     )
 
+    private data class IndexedElement(
+        val id: Int,
+        val kind: String,
+        val label: String,
+        val rect: Rect
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pointerView: View? = null
     private var numberOverlayView: NumberOverlayView? = null
@@ -53,6 +60,8 @@ class AiraPointerService : AccessibilityService() {
     private var statusPillDot: View? = null
     private var windowManager: WindowManager? = null
     private var numberedTargets: List<NumberedTarget> = emptyList()
+    @Volatile
+    private var lastUiMap: List<IndexedElement> = emptyList()
 
     @Volatile
     private var numbersShowing: Boolean = false
@@ -229,14 +238,18 @@ class AiraPointerService : AccessibilityService() {
                 if (clicked && numbersShowing) scheduleNumberRefresh(850L)
                 clicked to if (clicked) "Tapped '$cleanTarget'." else "Tap failed."
             }
-            "read_screen", "read", "screen_text" -> {
-                showStatusPill("Reading...", Color.parseColor("#60A5FA"))
+            "read_screen", "read", "screen_text", "scan_screen" -> {
+                showStatusPill("Scanning screen...", Color.parseColor("#60A5FA"))
                 val text = readScreenText(getActiveAppRoot())
                 if (text.isBlank()) {
-                    false to "No readable text found on this screen."
+                    false to "No readable elements found on this screen."
                 } else {
                     true to text
                 }
+            }
+            "tap_element", "tap_id", "click_id" -> {
+                showStatusPill("Tapping...", Color.parseColor("#60A5FA"))
+                tapIndexedElement(target)
             }
             "press_enter", "enter", "submit", "search_submit" -> {
                 showStatusPill("Searching...", Color.parseColor("#FBBF24"))
@@ -1020,50 +1033,132 @@ class AiraPointerService : AccessibilityService() {
         return true
     }
 
+    private fun tapIndexedElement(raw: String): Pair<Boolean, String> {
+        val id = Regex("\\d+").find(raw.trim())?.value?.toIntOrNull()
+            ?: return false to "Give a valid element ID from read_screen."
+        val elem = lastUiMap.firstOrNull { it.id == id }
+            ?: return false to "Element #$id not found. Call read_screen again."
+        val low = elem.label.lowercase()
+        if (DANGEROUS_TAP_WORDS.any { low.contains(it) }) {
+            return false to "For safety, please tap '${elem.label}' yourself."
+        }
+        val cx = elem.rect.exactCenterX()
+        val cy = elem.rect.exactCenterY()
+        val hit = findClickableNodeAt(getActiveAppRoot(), cx.toInt(), cy.toInt())
+        val ok = if (hit != null && clickNodeOrParent(hit)) {
+            showPointerPulse(cx, cy)
+            true
+        } else {
+            performTap(cx, cy)
+        }
+        if (ok && numbersShowing) scheduleNumberRefresh(900L)
+        return ok to if (ok) "Tapped #$id (${elem.label.take(30)})." else "Could not tap #$id."
+    }
+
     private fun readScreenText(root: AccessibilityNodeInfo?): String {
-        if (root == null) return ""
+        if (root == null) {
+            lastUiMap = emptyList()
+            return ""
+        }
         val dm = resources.displayMetrics
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
         val bandPx = (28f * dm.density).toInt().coerceAtLeast(1)
-        data class TextEntry(val top: Int, val left: Int, val text: String)
-        val entries = mutableListOf<TextEntry>()
-        val seen = LinkedHashSet<String>()
+
+        val interactiveRaw = mutableListOf<IndexedElement>()
+        val usedRects = mutableListOf<Rect>()
+        val passiveTexts = mutableListOf<Pair<Int, String>>()
+        val seenPassive = LinkedHashSet<String>()
 
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.addLast(root)
         var visited = 0
-        while (stack.isNotEmpty() && visited < 750 && entries.size < 140) {
+        while (stack.isNotEmpty() && visited < 850) {
             val node = stack.removeLast()
             visited++
-            if (node.isVisibleToUser && !node.isPassword) {
-                val t = node.text?.toString()?.trim().orEmpty()
-                val d = node.contentDescription?.toString()?.trim().orEmpty()
-                val picked = when {
-                    t.isNotEmpty() -> t
-                    d.isNotEmpty() && d.length <= 80 -> d
-                    else -> ""
+            if (!node.isVisibleToUser || node.isPassword) continue
+
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() < 16 || r.height() < 16 || r.bottom < 0 || r.top > screenH) {
+                for (i in node.childCount - 1 downTo 0) {
+                    val c = node.getChild(i)
+                    if (c != null) stack.addLast(c)
                 }
-                val clean = picked.replace(Regex("\\s+"), " ").trim()
-                if (clean.length in 1..110) {
-                    val key = clean.lowercase()
-                    if (seen.add(key)) {
-                        val r = Rect()
-                        node.getBoundsInScreen(r)
-                        entries.add(TextEntry(r.top, r.left, clean))
+                continue
+            }
+
+            val isInteractive = node.isClickable || node.isEditable || node.isCheckable
+            val isFullScreen = r.width() >= (screenW * 0.96f).toInt() && r.height() >= (screenH * 0.85f).toInt()
+
+            if (isInteractive && !isFullScreen && interactiveRaw.size < 45) {
+                val cx = r.centerX()
+                val cy = r.centerY()
+                val duplicate = usedRects.any { prev ->
+                    kotlin.math.abs(prev.centerX() - cx) < 28 && kotlin.math.abs(prev.centerY() - cy) < 28
+                }
+                if (!duplicate) {
+                    val textVal = extractNodeSummaryText(node)
+                    val idHint = node.viewIdResourceName?.substringAfterLast('/')
+                        ?.replace("_", " ")
+                        ?.trim()
+                        .orEmpty()
+                    val label = when {
+                        textVal.isNotEmpty() -> textVal.take(55)
+                        idHint.isNotEmpty() && idHint.length <= 32 -> "[icon:$idHint]"
+                        else -> ""
+                    }
+                    if (label.isNotEmpty()) {
+                        val kind = when {
+                            node.isEditable -> "INPUT"
+                            node.isCheckable -> "TOGGLE"
+                            r.width() >= (screenW * 0.65f).toInt() -> "ROW"
+                            else -> "BTN"
+                        }
+                        usedRects.add(Rect(r))
+                        interactiveRaw.add(IndexedElement(0, kind, label, Rect(r)))
                     }
                 }
+            } else {
+                val t = node.text?.toString()?.trim().orEmpty().replace(Regex("\\s+"), " ")
+                if (t.length in 2..90 && seenPassive.add(t.lowercase())) {
+                    passiveTexts.add(r.top to t)
+                }
             }
+
             for (i in node.childCount - 1 downTo 0) {
                 val child = node.getChild(i)
                 if (child != null) stack.addLast(child)
             }
         }
-        val sorted = entries.sortedWith(compareBy<TextEntry>({ it.top / bandPx }, { it.left }))
+
+        // Assign stable IDs 1..N in clean top-to-bottom, left-to-right visual order
+        val sortedInteractive = interactiveRaw
+            .sortedWith(compareBy<IndexedElement>({ it.rect.top / bandPx }, { it.rect.left }))
+            .mapIndexed { idx, el -> el.copy(id = idx + 1) }
+        lastUiMap = sortedInteractive
+
         val sb = StringBuilder()
         val pkg = root.packageName?.toString().orEmpty()
-        if (pkg.isNotEmpty()) sb.append("App: ").append(pkg).append("\n")
-        for (e in sorted) {
-            if (sb.length + e.text.length + 3 > 2200) break
-            sb.append(e.text).append(" - ")
+        if (pkg.isNotEmpty()) sb.append("APP: ").append(pkg).append("\n")
+        sb.append("INTERACTIVE (use tap_element with id):\n")
+        for (el in sortedInteractive) {
+            val vPos = when {
+                el.rect.centerY() < screenH * 0.22f -> "top"
+                el.rect.centerY() > screenH * 0.80f -> "bottom"
+                else -> "mid"
+            }
+            val line = "[${el.id}] ${el.kind} (${vPos}): ${el.label}\n"
+            if (sb.length + line.length > 1950) break
+            sb.append(line)
+        }
+        val extraTexts = passiveTexts.sortedBy { it.first }.map { it.second }.take(20)
+        if (extraTexts.isNotEmpty() && sb.length < 2150) {
+            sb.append("TEXT: ")
+            for (txt in extraTexts) {
+                if (sb.length + txt.length + 3 > 2500) break
+                sb.append(txt).append(" - ")
+            }
         }
         return sb.toString().trim().removeSuffix("-").trim()
     }
