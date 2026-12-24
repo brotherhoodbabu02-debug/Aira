@@ -1254,8 +1254,19 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     liveManager.sendToolResponse(callId, name, JSONObject().put("status", "blocked").put("reason", "Payment apps require manual tap"))
                     return@post
                 }
-                openAppSafely(context, appName, safeModeEnabled) { }
-                liveManager.sendToolResponse(callId, name, JSONObject().put("status", "ok"))
+                val (opened, msg) = openAppSafely(context, appName, safeModeEnabled) { }
+                if (opened) {
+                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "ok").put("message", msg))
+                } else {
+                    liveManager.sendToolResponse(
+                        callId,
+                        name,
+                        JSONObject()
+                            .put("status", "not_found")
+                            .put("message", msg)
+                            .put("instruction", "Tell the user honestly that you could not open '$appName' right now. NEVER claim it was opened.")
+                    )
+                }
             }
             "play_music" -> {
                 val query = args.optString("song_query", "").trim()
@@ -4184,89 +4195,178 @@ private fun openAppSafely(
     query: String,
     safeMode: Boolean,
     speak: (String) -> Unit
-) {
-    val rawQ = query.lowercase()
+): Pair<Boolean, String> {
+    val rawQ = query.trim().lowercase()
     val mappedQ = if (listOf("వాట్సాప్", "వాట్సప్", "వాట్స్అప్", "వాట్సఅప్", "వాట్స్ యాప్", "vatsap", "watsapp", "vaatsap", "waatsap").any { rawQ.contains(it) }) {
         "whatsapp"
     } else {
         CommandHelper.teluguToEnglish(query).lowercase()
     }
-    val q = if (listOf("vaatsap", "vatsap", "waatsap", "watsap").any { mappedQ.contains(it) }) "whatsapp" else mappedQ
+    val qRaw = if (listOf("vaatsap", "vatsap", "waatsap", "watsap").any { mappedQ.contains(it) }) "whatsapp" else mappedQ
+    val fillerWords = setOf("app", "application", "open", "launch", "start", "the", "my", "యాప్", "ఓపెన్")
+    val qTokens = qRaw.split(Regex("[\\s,._-]+")).filter { it.isNotEmpty() && it !in fillerWords }
+    val q = if (qTokens.isNotEmpty()) qTokens.joinToString(" ") else qRaw.trim()
+    val qCompact = q.replace(Regex("[^a-z0-9]"), "")
+
     val blockedInSafeMode = listOf("phonepe", "gpay", "paytm", "bhim", "tez", "play store", "vending")
     if (safeMode && blockedInSafeMode.any { q.contains(it) }) {
-        speak("కిడ్స్ సేఫ్ మోడ్ లో పేమెంట్ యాప్స్ లేదా ప్లే స్టోర్ ఓపెన్ చేయలేను.")
-        return
+        val msg = "కిడ్స్ సేఫ్ మోడ్ లో పేమెంట్ యాప్స్ లేదా ప్లే స్టోర్ ఓపెన్ చేయలేను."
+        speak(msg)
+        return false to msg
     }
 
+    fun launchWithFeedback(intent: Intent, displayName: String): Pair<Boolean, String>? {
+        val launched = startIntentViaServiceOrContext(context, intent)
+        if (launched) {
+            AiraSafety.logActivity("$displayName ఓపెన్ చేశాను")
+            speak("$displayName ఓపెన్ చేస్తున్నాను.")
+            return true to "Opened $displayName."
+        }
+        return null
+    }
+
+    // 1. Direct Android system actions (always launched via AccessibilityService fallback for background reliability)
     if (q.contains("setting")) {
-        context.startActivity(Intent(Settings.ACTION_SETTINGS))
-        AiraSafety.logActivity("సెట్టింగ్స్ ఓపెన్ చేశాను")
-        speak("సెట్టింగ్స్ ఓపెన్ చేస్తున్నాను.")
-        return
+        launchWithFeedback(Intent(Settings.ACTION_SETTINGS), "Settings")?.let { return it }
     }
-    if (q.contains("camera")) {
-        context.startActivity(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA))
-        AiraSafety.logActivity("కెమెరా ఓపెన్ చేశాను")
-        speak("కెమెరా ఓపెన్ చేస్తున్నాను.")
-        return
+    if (q.contains("camera") || rawQ.contains("కెమెరా")) {
+        launchWithFeedback(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), "Camera")?.let { return it }
+    }
+    if (listOf("phone", "dialer", "phone call", "calls", "ఫోన్", "కాల్").any { q == it || q.contains(it) || rawQ.contains(it) } &&
+        !q.contains("phonepe") && !q.contains("speaker") && !q.contains("headphone")
+    ) {
+        val pm = context.packageManager
+        val dialerPkgs = listOf("com.google.android.dialer", "com.android.contacts", "com.android.dialer", "com.samsung.android.dialer")
+        for (pkg in dialerPkgs) {
+            pm.getLaunchIntentForPackage(pkg)?.let { intent ->
+                launchWithFeedback(intent, "Phone")?.let { return it }
+            }
+        }
+        launchWithFeedback(Intent(Intent.ACTION_DIAL), "Phone")?.let { return it }
+    }
+    if (listOf("messag", "sms", "text", "మెసేజ", "మ్యాసేజ").any { q.contains(it) || rawQ.contains(it) }) {
+        val pm = context.packageManager
+        val smsPkgs = listOf(
+            "com.google.android.apps.messaging",
+            "com.android.mms",
+            "com.samsung.android.messaging",
+            "com.miui.mms"
+        )
+        for (pkg in smsPkgs) {
+            pm.getLaunchIntentForPackage(pkg)?.let { intent ->
+                launchWithFeedback(intent, "Messages")?.let { return it }
+            }
+        }
+        try {
+            val smsSelector = Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_MESSAGING)
+            launchWithFeedback(smsSelector, "Messages")?.let { return it }
+        } catch (_: Exception) { }
     }
 
-    val knownPkgs = mapOf(
-        "whatsapp" to listOf("com.whatsapp", "com.whatsapp.w4b"),
-        "youtube" to listOf("com.google.android.youtube"),
-        "chrome" to listOf("com.android.chrome"),
-        "maps" to listOf("com.google.android.apps.maps"),
-        "instagram" to listOf("com.instagram.android"),
-        "facebook" to listOf("com.facebook.katana"),
-        "telegram" to listOf("org.telegram.messenger"),
-        "phonepe" to listOf("com.phonepe.app"),
-        "gpay" to listOf("com.google.android.apps.nbu.paisa.user"),
-        "paytm" to listOf("net.one97.paytm")
+    // 2. Comprehensive known packages & aliases (Xiaomi/Redmi MIUI + Google + popular Indian apps)
+    val knownAliases: List<Pair<List<String>, List<String>>> = listOf(
+        listOf("whatsapp", "wa") to listOf("com.whatsapp", "com.whatsapp.w4b"),
+        listOf("youtube music", "yt music") to listOf("com.google.android.apps.youtube.music"),
+        listOf("youtube", "yt", "యూట్యూబ్") to listOf("com.google.android.youtube"),
+        listOf("chrome", "browser", "క్రోమ్") to listOf("com.android.chrome", "com.mi.globalbrowser", "com.android.browser"),
+        listOf("maps", "google maps", "మ్యాప్స్") to listOf("com.google.android.apps.maps"),
+        listOf("instagram", "insta", "ఇన్‌స్టా") to listOf("com.instagram.android"),
+        listOf("facebook", "fb", "ఫేస్‌బుక్") to listOf("com.facebook.katana", "com.facebook.lite"),
+        listOf("telegram", "టెలిగ్రామ్") to listOf("org.telegram.messenger", "org.telegram.messenger.web"),
+        listOf("gmail", "email", "mail", "జీమెయిల్") to listOf("com.google.android.gm"),
+        listOf("contacts", "contact", "కాంటాక్ట్స్") to listOf("com.google.android.contacts", "com.android.contacts"),
+        listOf("gallery", "photos", "photo", "గ్యాలరీ", "ఫోటోస్") to listOf("com.miui.gallery", "com.google.android.apps.photos"),
+        listOf("files", "file manager", "my files", "ఫైల్స్") to listOf("com.mi.android.globalFileexplorer", "com.google.android.apps.nbu.files", "com.android.documentsui"),
+        listOf("calculator", "calc", "కాలిక్యులేటర్") to listOf("com.miui.calculator", "com.google.android.calculator", "com.android.calculator2"),
+        listOf("clock", "alarm", "timer", "క్లాక్") to listOf("com.android.deskclock", "com.google.android.deskclock"),
+        listOf("calendar", "క్యాలెండర్") to listOf("com.google.android.calendar", "com.xiaomi.calendar"),
+        listOf("notes", "note", "keep", "నోట్స్") to listOf("com.miui.notes", "com.google.android.keep"),
+        listOf("spotify") to listOf("com.spotify.music"),
+        listOf("music", "మ్యూజిక్") to listOf("com.miui.player", "com.google.android.apps.youtube.music", "com.spotify.music"),
+        listOf("amazon") to listOf("in.amazon.mShop.android.shopping", "com.amazon.mShop.android.shopping"),
+        listOf("flipkart") to listOf("com.flipkart.android"),
+        listOf("meesho") to listOf("com.meesho.supply"),
+        listOf("myntra") to listOf("com.myntra.android"),
+        listOf("swiggy") to listOf("in.swiggy.android"),
+        listOf("zomato") to listOf("com.application.zomato"),
+        listOf("snapchat", "snap") to listOf("com.snapchat.android"),
+        listOf("truecaller") to listOf("com.truecaller"),
+        listOf("uber") to listOf("com.ubercab"),
+        listOf("ola") to listOf("com.olacabs.customer"),
+        listOf("rapido") to listOf("com.rapido.passenger"),
+        listOf("netflix") to listOf("com.netflix.mediaclient"),
+        listOf("hotstar", "jiohotstar") to listOf("in.startv.hotstar"),
+        listOf("prime video", "prime") to listOf("com.amazon.avod.thirdpartyclient"),
+        listOf("twitter", "x") to listOf("com.twitter.android"),
+        listOf("linkedin") to listOf("com.linkedin.android"),
+        listOf("zoom") to listOf("us.zoom.videomeetings"),
+        listOf("weather", "వాతావరణం") to listOf("com.miui.weather2", "com.google.android.googlequicksearchbox"),
+        listOf("recorder", "voice recorder") to listOf("com.android.soundrecorder"),
+        listOf("phonepe") to listOf("com.phonepe.app"),
+        listOf("gpay") to listOf("com.google.android.apps.nbu.paisa.user"),
+        listOf("paytm") to listOf("net.one97.paytm")
     )
 
     val pm = context.packageManager
-    for ((key, pkgs) in knownPkgs) {
-        if (q.contains(key)) {
+    for ((keys, pkgs) in knownAliases) {
+        val matchedKey = keys.firstOrNull { k ->
+            if (k.length <= 2) q == k else (q.contains(k) || rawQ.contains(k))
+        }
+        if (matchedKey != null) {
             for (pkg in pkgs) {
                 val direct = pm.getLaunchIntentForPackage(pkg)
                 if (direct != null) {
-                    val launched = startIntentViaServiceOrContext(context, direct)
-                    if (launched) {
-                        AiraSafety.logActivity("$key ఓపెన్ చేశాను")
-                        speak("$key ఓపెన్ చేస్తున్నాను.")
-                        return
-                    }
+                    launchWithFeedback(direct, matchedKey)?.let { return it }
                 }
-                try {
-                    val fallbackIntent = Intent(Intent.ACTION_MAIN).apply {
-                        addCategory(Intent.CATEGORY_LAUNCHER)
-                        setPackage(pkg)
-                    }
-                    context.startActivity(fallbackIntent)
-                    AiraSafety.logActivity("$key ఓపెన్ చేశాను")
-                    speak("$key ఓపెన్ చేస్తున్నాను.")
-                    return
-                } catch (_: Exception) { }
+                val fallbackIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                    setPackage(pkg)
+                }
+                val resolved = pm.resolveActivity(fallbackIntent, 0)
+                if (resolved != null) {
+                    launchWithFeedback(fallbackIntent, matchedKey)?.let { return it }
+                }
             }
         }
     }
 
-    val intent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
-    val apps = pm.queryIntentActivities(intent, 0)
-    val match = apps.firstOrNull {
-        val label = it.loadLabel(pm).toString().lowercase()
-        label.contains(q) || q.contains(label)
-    }
-    if (match != null) {
-        val launch = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
-        if (launch != null) {
-            context.startActivity(launch)
-            AiraSafety.logActivity("${match.loadLabel(pm)} ఓపెన్ చేశాను")
-            speak("${match.loadLabel(pm)} ఓపెన్ చేస్తున్నాను.")
-            return
+    // 3. Universal Launcher App Search (exact, contains, prefix, and fuzzy Levenshtein match)
+    val launcherIntent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
+    val apps = pm.queryIntentActivities(launcherIntent, 0)
+    data class AppCandidate(val score: Int, val label: String, val pkg: String)
+    val scored = mutableListOf<AppCandidate>()
+    for (ri in apps) {
+        val labelRaw = ri.loadLabel(pm).toString().trim()
+        val labelLow = labelRaw.lowercase()
+        val labelCompact = labelLow.replace(Regex("[^a-z0-9]"), "")
+        if (labelCompact.isEmpty() || qCompact.isEmpty()) continue
+        val score = when {
+            labelLow == q || labelCompact == qCompact -> 100
+            labelLow.startsWith(q) || labelCompact.startsWith(qCompact) -> 90
+            labelLow.contains(q) || (labelCompact.length >= 3 && qCompact.contains(labelCompact)) -> 80
+            qCompact.length >= 4 && labelCompact.length >= 4 &&
+                qCompact.take(4) == labelCompact.take(4) -> 70
+            qCompact.length >= 4 && labelCompact.length >= 4 &&
+                levenshteinDistance(qCompact, labelCompact) <= 2 -> 60
+            else -> 0
+        }
+        if (score > 0) {
+            scored.add(AppCandidate(score, labelRaw, ri.activityInfo.packageName))
         }
     }
-    speak("$query యాప్ దొరకలేదు.")
+
+    val best = scored.maxByOrNull { it.score }
+    if (best != null) {
+        val launch = pm.getLaunchIntentForPackage(best.pkg)
+        if (launch != null) {
+            launchWithFeedback(launch, best.label)?.let { return it }
+        }
+    }
+
+    val notFoundMsg = "$query యాప్ దొరకలేదు."
+    AiraSafety.logActivity("App not found: $query")
+    speak(notFoundMsg)
+    return false to "Could not find or open '$query'."
 }
 
 private fun normalizeContactKey(s: String): String {
