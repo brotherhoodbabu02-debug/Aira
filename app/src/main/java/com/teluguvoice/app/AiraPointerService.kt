@@ -132,10 +132,13 @@ class AiraPointerService : AccessibilityService() {
 
     fun executeAction(action: String, target: String): Pair<Boolean, String> {
         if (AiraSafety.isPhoneLocked(this)) {
+            hideNumberOverlay()
+            hideStatusPill()
             return false to "Phone is locked. Unlock first."
         }
         if (isCurrentAppBlocked()) {
             hideNumberOverlay()
+            hideStatusPill()
             return false to "Screen control is blocked on banking and UPI apps for your safety."
         }
 
@@ -1426,10 +1429,10 @@ class AiraPointerService : AccessibilityService() {
             row.addView(label)
             row.addView(stopBtn)
 
-            val params = WindowManager.LayoutParams(
+            fun buildPillParams(type: Int) = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
@@ -1437,13 +1440,28 @@ class AiraPointerService : AccessibilityService() {
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 y = (38 * density).toInt()
             }
+            var added = false
             try {
-                wm.addView(row, params)
+                wm.addView(row, buildPillParams(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY))
                 statusPillView = row
                 statusPillText = label
                 statusPillDot = dot
+                added = true
             } catch (_: Exception) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(this)) {
+                    try {
+                        wm.addView(row, buildPillParams(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY))
+                        statusPillView = row
+                        statusPillText = label
+                        statusPillDot = dot
+                        added = true
+                    } catch (_: Exception) { }
+                }
+            }
+            if (!added) {
                 statusPillView = null
+                statusPillText = null
+                statusPillDot = null
             }
         }
     }
