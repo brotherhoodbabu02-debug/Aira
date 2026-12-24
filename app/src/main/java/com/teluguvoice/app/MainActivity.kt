@@ -228,7 +228,7 @@ private fun buildLiveToolsJson(): JSONArray {
         )
         put(JSONObject()
             .put("name", "screen_action")
-            .put("description", "Full on-device Android screen agent (0 extra cost): read_screen (returns numbered UI map of EVERY clickable BTN/INPUT/ROW/TOGGLE plus visible text on ANY app, even newly installed apps); tap_element (target='<id>' from read_screen); tap_item (target='1'/'2'/'3' for 1st/2nd/3rd list row or grid card); tap (button/search bar label); type (exact Telugu Unicode or English); press_enter (submit search/enter after typing); take_photo (camera shutter); switch_camera (selfie/front or rear camera); scroll_down/up/left/right; show_numbers; hide_numbers; tap_number; back; home; recents; hide_pill. Banking/UPI/payment screens are blocked.")
+            .put("description", "Full on-device Android screen agent (0 extra cost): read_screen (returns numbered UI map of EVERY clickable BTN/INPUT/ROW/TOGGLE plus visible text on ANY app, even newly installed apps); tap_element (target='<id>' from read_screen); tap_item (target='1'/'2'/'3' for 1st/2nd/3rd list row or grid card); tap (button/search bar label); type (exact Telugu Unicode or English); press_enter (submit search/enter after typing); take_photo (camera shutter); switch_camera (selfie/front or rear camera); open_last_photo (view latest photo taken in camera); scroll_down/up/left/right; show_numbers; hide_numbers; tap_number; back; home; recents; hide_pill. Banking/UPI/payment screens are blocked.")
             .put("parameters", JSONObject()
                 .put("type", "OBJECT")
                 .put("properties", JSONObject()
@@ -1481,6 +1481,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         "press_enter", "enter", "submit" -> svc.showStatusPill("Searching...", android.graphics.Color.parseColor("#34D399"))
                         "take_photo", "shutter", "capture_photo" -> svc.showStatusPill("Taking photo...", android.graphics.Color.parseColor("#34D399"))
                         "switch_camera", "selfie_camera", "front_camera", "flip_camera" -> svc.showStatusPill("Switching camera...", android.graphics.Color.parseColor("#60A5FA"))
+                        "open_last_photo", "open_photo", "view_photo", "latest_photo" -> svc.showStatusPill("Opening photo...", android.graphics.Color.parseColor("#34D399"))
                     }
                     val (ok, replyMsg) = svc.executeAction(action, target)
                     if (ok) {
@@ -1566,8 +1567,38 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     mainHandler.post {
                     val clean = text.trim()
                     if (clean.isEmpty()) return@post
-                    val lower = clean.lowercase(Locale.ROOT)
+                    val lower = clean.lowercase(Locale.ROOT).replace(Regex("[.,!?]+$"), "").trim()
                     chatMessages.add(ChatTurn(isUser = true, text = clean))
+
+                    // Stage 26 Hybrid Fast-Path (~30ms instant execution on exact short commands;
+                    // everything else flows straight to Gemini Live + Universal UI Map!).
+                    val fastSvc = AiraPointerService.instance
+                    if (fastSvc != null && lower.length <= 28) {
+                        val fastAct: Pair<String, String>? = when {
+                            lower in listOf("scroll", "scroll down", "swipe up", "next reel", "next video", "కిందికి స్క్రోల్", "కిందికి") -> "scroll_down" to ""
+                            lower in listOf("scroll again", "scroll more", "again") -> "scroll_down" to ""
+                            lower in listOf("scroll up", "swipe down", "previous reel", "పైకి స్క్రోల్", "పైకి") -> "scroll_up" to ""
+                            lower in listOf("scroll left", "swipe left") -> "scroll_left" to ""
+                            lower in listOf("scroll right", "swipe right") -> "scroll_right" to ""
+                            lower in listOf("go home", "home", "home screen", "go to home screen", "go to my home screen") -> "home" to ""
+                            lower in listOf("go back", "back", "వెనక్కి") -> "back" to ""
+                            lower in listOf("click photo", "take photo", "take picture", "click", "capture", "ఫోటో తీయి") -> "take_photo" to ""
+                            lower in listOf("open the photo", "open photo", "view photo", "show photo", "last photo") -> "open_last_photo" to ""
+                            lower in listOf("switch camera", "flip camera", "selfie mode", "front camera") -> "switch_camera" to ""
+                            else -> null
+                        }
+                        if (fastAct != null) {
+                            val nowFast = System.currentTimeMillis()
+                            if (fastAct.first != lastLiveToolKey || (nowFast - lastLiveToolTimeMs) > 600L) {
+                                lastLiveToolKey = "screen_action:${fastAct.first}"
+                                lastLiveToolTimeMs = nowFast
+                                Thread {
+                                    fastSvc.executeAction(fastAct.first, fastAct.second)
+                                }.start()
+                                AiraSafety.logActivity("FastPath: ${fastAct.first}")
+                            }
+                        }
+                    }
                     if (chatMessages.size > 12) chatMessages.removeAt(0)
                     if (UserMemoryManager.extractAndSaveFromUserText(context, clean)) {
                         savedMemories = UserMemoryManager.getAllMemories(context)
