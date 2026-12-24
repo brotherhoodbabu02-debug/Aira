@@ -1272,7 +1272,15 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 }
                 val (opened, msg) = openAppSafely(context, appName, safeModeEnabled) { }
                 if (opened) {
-                    liveManager.sendToolResponse(callId, name, JSONObject().put("status", "ok").put("message", msg))
+                    AiraPointerService.instance?.showStatusPill("Opened $appName", android.graphics.Color.parseColor("#34D399"))
+                    liveManager.sendToolResponse(
+                        callId,
+                        name,
+                        JSONObject()
+                            .put("status", "ok")
+                            .put("message", msg)
+                            .put("instruction", "Action succeeded silently. Do NOT repeat or narrate 'Opened $appName' out loud. Continue with the next tool step if requested, or stay quiet / say at most 1 casual word like 'Done' or 'Got it'.")
+                    )
                 } else {
                     liveManager.sendToolResponse(
                         callId,
@@ -1467,9 +1475,12 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     if (actLow == "read_screen" || actLow == "read") {
                         respObj.put("screen_text", replyMsg)
                         respObj.put("instruction", "Use screen_text to answer the user accurately in English (or Telugu only if requested), e.g., recommend the best option or cheapest ride with exact price/rating.")
+                    } else if (ok) {
+                        respObj.put("result", replyMsg)
+                        respObj.put("instruction", "Action succeeded silently. Do NOT repeat or narrate what you just tapped, typed, scrolled, or pressed. Continue immediately with the next tool step if requested; otherwise stay quiet or say at most 1 casual word like 'Done' or 'There'.")
                     } else {
                         respObj.put("result", replyMsg)
-                        respObj.put("instruction", "Continue with the next step if the user gave a multi-step command, or reply briefly: '$replyMsg'")
+                        respObj.put("instruction", "Tell the user honestly and briefly that this step could not be completed: '$replyMsg'")
                     }
                     liveManager.sendToolResponse(callId, name, respObj)
                 }
