@@ -127,7 +127,7 @@ class GeminiLiveManager(private val context: Context) {
             "HONESTY: Never pretend to be human. Never claim an action succeeded if a tool returned failed or blocked. " +
             "PHONE ACTIONS: Use call_contact, set_alarm, toggle_torch, open_app, play_music, open_whatsapp_chat, send_whatsapp. Always ask confirmation before calls or messages. " +
             "SCREEN AGENT: Use screen_action for on-device control: read_screen (read visible prices, ratings, ride options), press_enter (submit search after typing), take_photo (tap camera shutter), tap_item (1st/2nd/3rd row or grid card), tap (search bar or button), type (preserve exact Telugu Unicode or English requested), scroll_down/up/left/right, show_numbers, hide_numbers, tap_number, back, home. " +
-            "Chain steps naturally for multi-step goals. Never tap final Pay, Place Order, or UPI buttons — pause and tell the user it is their turn."
+            "Chain steps naturally for multi-step goals. SILENT ACTIONS RULE: For visible actions like open_app, scroll, tap, tap_item, type, press_enter, back, or home, NEVER narrate or repeat back what you just did (no 'Opening WhatsApp', no 'Scrolled down'). Stay silent or say at most 1 casual word like 'Done' or 'Got it'. Speak fully ONLY for read_screen results, errors/blocks, safety confirmations, or normal chat. Never tap final Pay, Place Order, or UPI buttons — pause and tell the user it is their turn."
     }
 
     private fun ensureAudioRouting() {
