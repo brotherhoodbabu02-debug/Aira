@@ -13,7 +13,9 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
 import android.os.Build
+import android.view.KeyEvent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -281,6 +283,38 @@ class AiraPointerService : AccessibilityService() {
             "hide_pill" -> {
                 hideStatusPill()
                 true to "Status pill hidden."
+            }
+            "media_pause", "pause", "pause_music" -> {
+                val ok = sendMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+                showStatusPill("Paused", Color.parseColor("#60A5FA"))
+                ok to if (ok) "Paused." else "Could not pause media."
+            }
+            "media_play", "media_resume", "resume", "resume_music" -> {
+                val ok = sendMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+                showStatusPill("Playing", Color.parseColor("#34D399"))
+                ok to if (ok) "Resumed." else "Could not resume media."
+            }
+            "media_next", "next_song", "skip" -> {
+                val ok = sendMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+                showStatusPill("Next track", Color.parseColor("#60A5FA"))
+                ok to if (ok) "Skipped to next." else "Could not skip track."
+            }
+            "media_prev", "previous_song", "prev_song" -> {
+                val ok = sendMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                showStatusPill("Previous track", Color.parseColor("#60A5FA"))
+                ok to if (ok) "Went to previous." else "Could not go to previous."
+            }
+            "volume_up" -> {
+                adjustSystemVolume(AudioManager.ADJUST_RAISE)
+                true to "Volume up."
+            }
+            "volume_down" -> {
+                adjustSystemVolume(AudioManager.ADJUST_LOWER)
+                true to "Volume down."
+            }
+            "volume_mute", "mute" -> {
+                adjustSystemVolume(AudioManager.ADJUST_TOGGLE_MUTE)
+                true to "Toggled mute."
             }
             else -> false to "Unknown screen action."
         }
@@ -1229,6 +1263,40 @@ class AiraPointerService : AccessibilityService() {
         }
     }
 
+    private fun sendMediaKey(keyCode: Int): Boolean {
+        return try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val now = android.os.SystemClock.uptimeMillis()
+            am.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+            am.dispatchMediaKeyEvent(KeyEvent(now, now + 10L, KeyEvent.ACTION_UP, keyCode, 0))
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun adjustSystemVolume(direction: Int) {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, AudioManager.FLAG_SHOW_UI)
+        } catch (_: Exception) { }
+    }
+
+    private fun performFirmTap(x: Float, y: Float, durationMs: Long = 160L): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val path = Path().apply { moveTo(x, y) }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
+            .build()
+        mainHandler.post {
+            val ok = dispatchGesture(gesture, null, mainHandler)
+            if (!ok) {
+                AiraSafety.logActivity("FirmTap dispatch failed ($x,$y)")
+            }
+        }
+        return true
+    }
+
     private fun tapCameraShutter(): Boolean {
         val root = getActiveAppRoot()
         val dm = resources.displayMetrics
@@ -1237,13 +1305,17 @@ class AiraPointerService : AccessibilityService() {
         val centerMinX = (dm.widthPixels * 0.25f).toInt()
         val centerMaxX = (dm.widthPixels * 0.75f).toInt()
 
+        var bestNode: AccessibilityNodeInfo? = null
         var bestNodeRect: Rect? = null
         var bestScore = 0
+        var geoRect: Rect? = null
+        var geoArea = 0L
+
         if (root != null) {
             val stack = ArrayDeque<AccessibilityNodeInfo>()
             stack.addLast(root)
             var visited = 0
-            while (stack.isNotEmpty() && visited < 800) {
+            while (stack.isNotEmpty() && visited < 850) {
                 val node = stack.removeLast()
                 visited++
                 if (node.isVisibleToUser && !node.isPassword) {
@@ -1255,7 +1327,6 @@ class AiraPointerService : AccessibilityService() {
                         val t = node.text?.toString()?.trim().orEmpty().lowercase()
                         val inCenter = r.centerX() in centerMinX..centerMaxX
 
-                        // Covers Samsung One UI, Xiaomi/Redmi/POCO, Vivo/iQOO, Oppo/Realme/OnePlus, Pixel, Motorola, Nothing, Infinix/Tecno.
                         val isIdShutter = id.contains("shutter") || id.contains("capture") ||
                             id.contains("take_photo") || id.contains("photo_btn") ||
                             id.contains("normal_center_button") || id.contains("center_button") ||
@@ -1272,7 +1343,21 @@ class AiraPointerService : AccessibilityService() {
                         }
                         if (score > bestScore) {
                             bestScore = score
+                            bestNode = node
                             bestNodeRect = r
+                        }
+
+                        // Universal geometry detector for Camera apps that strip labels/IDs (Redmi/Vivo/Oppo/etc.):
+                        // The shutter button is the largest roughly-square/circle clickable view in the bottom center.
+                        if (node.isClickable && r.centerX() in (dm.widthPixels * 0.34f).toInt()..(dm.widthPixels * 0.66f).toInt() &&
+                            r.top >= (dm.heightPixels * 0.66f).toInt() && r.bottom <= (dm.heightPixels * 0.94f).toInt()
+                        ) {
+                            val ratio = r.width().toFloat() / r.height().toFloat().coerceAtLeast(1f)
+                            val area = r.width().toLong() * r.height().toLong()
+                            if (ratio in 0.70f..1.42f && r.width() in (52 * dm.density).toInt()..(140 * dm.density).toInt() && area > geoArea) {
+                                geoArea = area
+                                geoRect = r
+                            }
                         }
                     }
                 }
@@ -1282,12 +1367,18 @@ class AiraPointerService : AccessibilityService() {
                 }
             }
         }
-        val targetRect = bestNodeRect
-        if (targetRect != null) {
-            return performTap(targetRect.exactCenterX(), targetRect.exactCenterY())
+
+        // 1. Try native click on explicit labeled shutter node first (works on strict MIUI Camera builds)
+        if (bestNode != null && clickNodeOrParent(bestNode)) {
+            return true
         }
-        // Universal Android Camera fallback: bottom-center shutter area.
-        return performTap(dm.widthPixels * 0.50f, dm.heightPixels * 0.82f)
+        // 2. Try firm 160ms finger tap on labeled node OR largest centered round/square shutter button
+        val targetRect = bestNodeRect ?: geoRect
+        if (targetRect != null) {
+            return performFirmTap(targetRect.exactCenterX(), targetRect.exactCenterY(), 160L)
+        }
+        // 3. Final universal fallback: bottom-center shutter area
+        return performFirmTap(dm.widthPixels * 0.50f, dm.heightPixels * 0.84f, 160L)
     }
 
     private fun tapSwitchCameraButton(): Boolean {
