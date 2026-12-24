@@ -1,4 +1,3 @@
-
 package com.teluguvoice.app
 
 import android.os.Handler
@@ -10,6 +9,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 sealed class AiResult {
     data class Success(val text: String, val audioBase64: String = "") : AiResult()
@@ -32,7 +32,65 @@ data class LiveTokenResult(
 
 object AiChatHelper {
     private const val WORKER_URL = "https:" + "//" + "telugu-voice-ai.brotherhoodbabu02.workers.dev"
+    private const val GEMINI_API_BASE = "https:" + "//" + "generativelanguage.googleapis.com/v1beta/models/"
+    private const val DIRECT_TEXT_MODEL = "gemini-3.5-flash-lite"
+    private const val DIRECT_TTS_MODEL = "gemini-2.5-flash-preview-tts"
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    var directApiKey: String = ""
+
+    private fun activeDirectKey(): String? {
+        val k = directApiKey.trim()
+        return if (k.length >= 10) k else null
+    }
+
+    private fun buildDirectSystemInstruction(
+        mood: String,
+        isFactualOrCommand: Boolean,
+        timeOfDay: String,
+        memoryContext: String
+    ): String {
+        val sb = StringBuilder()
+        sb.append("You are Aira, a fast, smart, warm personal Android voice assistant. ")
+        sb.append("Respond in clear natural English by default. Switch to Telugu only if the user speaks or writes in Telugu or explicitly asks for Telugu. ")
+        if (isFactualOrCommand) {
+            sb.append("Keep replies brief and direct (1-2 short sentences). ")
+        } else {
+            sb.append("Keep replies concise, helpful, and conversational (1-3 sentences). ")
+        }
+        sb.append("Current tone/mood: ").append(mood).append(". ")
+        if (timeOfDay.isNotBlank()) {
+            sb.append("Time of day: ").append(timeOfDay).append(". ")
+        }
+        if (memoryContext.isNotBlank()) {
+            sb.append("User context: ").append(memoryContext.take(320)).append(". ")
+        }
+        return sb.toString().trim()
+    }
+
+    private fun buildDirectTextPayload(
+        question: String,
+        mood: String,
+        isFactualOrCommand: Boolean,
+        timeOfDay: String,
+        memoryContext: String
+    ): JSONObject {
+        val sysText = buildDirectSystemInstruction(mood, isFactualOrCommand, timeOfDay, memoryContext)
+        return JSONObject().apply {
+            put("systemInstruction", JSONObject().apply {
+                put("parts", JSONArray().put(JSONObject().put("text", sysText)))
+            })
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().put(JSONObject().put("text", question.take(500))))
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", if (isFactualOrCommand) 0.35 else 0.7)
+                put("maxOutputTokens", if (isFactualOrCommand) 220 else 360)
+            })
+        }
+    }
 
     fun parseEmotionReply(raw: String): EmotionParsedReply {
         val cleaned = raw.trim()
@@ -72,33 +130,51 @@ object AiChatHelper {
         Thread {
             var attempt = 0
             val maxRetries = 2
-            var backoffMs = 1200L
+            var backoffMs = 1000L
+            val byokKey = activeDirectKey()
 
             while (true) {
                 var conn: HttpURLConnection? = null
                 try {
-                    val url = URL(WORKER_URL)
+                    val targetUrl = if (byokKey != null) {
+                        val encKey = URLEncoder.encode(byokKey, "UTF-8")
+                        GEMINI_API_BASE + DIRECT_TEXT_MODEL + ":streamGenerateContent?alt=sse&key=" + encKey
+                    } else {
+                        WORKER_URL
+                    }
+
+                    val url = URL(targetUrl)
                     conn = (url.openConnection() as HttpURLConnection).apply {
                         requestMethod = "POST"
-                        connectTimeout = 10000
-                        readTimeout = 30000
+                        connectTimeout = 9000
+                        readTimeout = 28000
                         doOutput = true
                         setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                     }
 
-                    val payload = JSONObject().apply {
-                        put("question", question.take(500))
-                        put("mood", mood)
-                        put("voiceName", voiceName)
-                        put("isFactualOrCommand", isFactualOrCommand)
-                        if (avoidOpenings.isNotEmpty()) {
-                            put("avoidOpenings", JSONArray(avoidOpenings.takeLast(5)))
+                    val payload = if (byokKey != null) {
+                        buildDirectTextPayload(
+                            question = question,
+                            mood = mood,
+                            isFactualOrCommand = isFactualOrCommand,
+                            timeOfDay = timeOfDay,
+                            memoryContext = memoryContext
+                        )
+                    } else {
+                        JSONObject().apply {
+                            put("question", question.take(500))
+                            put("mood", mood)
+                            put("voiceName", voiceName)
+                            put("isFactualOrCommand", isFactualOrCommand)
+                            if (avoidOpenings.isNotEmpty()) {
+                                put("avoidOpenings", JSONArray(avoidOpenings.takeLast(5)))
+                            }
+                            if (timeOfDay.isNotEmpty()) put("timeOfDay", timeOfDay)
+                            put("conversationMinutes", conversationMinutes)
+                            put("turnCount", turnCount)
+                            if (memoryContext.isNotEmpty()) put("memoryContext", memoryContext.take(320))
+                            put("stream", true)
                         }
-                        if (timeOfDay.isNotEmpty()) put("timeOfDay", timeOfDay)
-                        put("conversationMinutes", conversationMinutes)
-                        put("turnCount", turnCount)
-                        if (memoryContext.isNotEmpty()) put("memoryContext", memoryContext.take(320))
-                        put("stream", true)
                     }
 
                     OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -120,7 +196,7 @@ object AiChatHelper {
                     }
 
                     if (code !in 200..299) {
-                        mainHandler.post { onError("సర్వర్ సమస్య ($code). మళ్ళీ ప్రయత్నించండి.") }
+                        mainHandler.post { onError("Server error ($code). Please try again.") }
                         return@Thread
                     }
 
@@ -185,9 +261,9 @@ object AiChatHelper {
                     UsageQuotaManager.reportSuccess()
                     mainHandler.post { onComplete(finalStr, doneTime) }
                     return@Thread
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     mainHandler.post {
-                        onError("నెట్‌వర్క్ ఆలస్యం అవుతోంది. దయచేసి మళ్ళీ ప్రయత్నించండి.")
+                        onError("Network is slow right now. Please try again.")
                     }
                     return@Thread
                 } finally {
@@ -210,30 +286,48 @@ object AiChatHelper {
         memoryContext: String = ""
     ): AiResult {
         var conn: HttpURLConnection? = null
+        val byokKey = activeDirectKey()
         return try {
-            val url = URL(WORKER_URL)
+            val targetUrl = if (byokKey != null) {
+                val encKey = URLEncoder.encode(byokKey, "UTF-8")
+                GEMINI_API_BASE + DIRECT_TEXT_MODEL + ":generateContent?key=" + encKey
+            } else {
+                WORKER_URL
+            }
+
+            val url = URL(targetUrl)
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 10000
-                readTimeout = 30000
+                connectTimeout = 9000
+                readTimeout = 28000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             }
 
-            val payload = JSONObject().apply {
-                put("question", question.take(500))
-                put("mood", mood)
-                put("wantVoice", wantVoice)
-                put("voiceName", voiceName)
-                put("isFactualOrCommand", isFactualOrCommand)
-                if (avoidOpenings.isNotEmpty()) {
-                    put("avoidOpenings", JSONArray(avoidOpenings.takeLast(5)))
+            val payload = if (byokKey != null) {
+                buildDirectTextPayload(
+                    question = question,
+                    mood = mood,
+                    isFactualOrCommand = isFactualOrCommand,
+                    timeOfDay = timeOfDay,
+                    memoryContext = memoryContext
+                )
+            } else {
+                JSONObject().apply {
+                    put("question", question.take(500))
+                    put("mood", mood)
+                    put("wantVoice", wantVoice)
+                    put("voiceName", voiceName)
+                    put("isFactualOrCommand", isFactualOrCommand)
+                    if (avoidOpenings.isNotEmpty()) {
+                        put("avoidOpenings", JSONArray(avoidOpenings.takeLast(5)))
+                    }
+                    if (timeOfDay.isNotEmpty()) put("timeOfDay", timeOfDay)
+                    put("conversationMinutes", conversationMinutes)
+                    put("turnCount", turnCount)
+                    if (memoryContext.isNotEmpty()) put("memoryContext", memoryContext.take(320))
+                    put("stream", false)
                 }
-                if (timeOfDay.isNotEmpty()) put("timeOfDay", timeOfDay)
-                put("conversationMinutes", conversationMinutes)
-                put("turnCount", turnCount)
-                if (memoryContext.isNotEmpty()) put("memoryContext", memoryContext.take(320))
-                put("stream", false)
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -246,10 +340,16 @@ object AiChatHelper {
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
 
             if (code == 429) {
-                return AiResult.Error("ఫ్రీ కోటా పరిమితికి చేరింది.", isRateLimit = true)
+                return AiResult.Error("Free quota limit reached.", isRateLimit = true)
             }
             if (code !in 200..299) {
                 return AiResult.Error("Server error $code")
+            }
+
+            if (byokKey != null) {
+                val reply = extractTextFromSseJson(body)
+                UsageQuotaManager.reportSuccess()
+                return AiResult.Success(text = reply, audioBase64 = "")
             }
 
             val json = JSONObject(body)
@@ -275,21 +375,45 @@ object AiChatHelper {
         mood: String = "CALM"
     ): AiResult {
         var conn: HttpURLConnection? = null
+        val byokKey = activeDirectKey()
         return try {
-            val url = URL(WORKER_URL)
+            val targetUrl = if (byokKey != null) {
+                val encKey = URLEncoder.encode(byokKey, "UTF-8")
+                GEMINI_API_BASE + DIRECT_TTS_MODEL + ":generateContent?key=" + encKey
+            } else {
+                WORKER_URL
+            }
+
+            val url = URL(targetUrl)
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 10000
+                connectTimeout = 9000
                 readTimeout = 20000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             }
 
-            val payload = JSONObject().apply {
-                put("action", "tts_preview")
-                put("text", text.take(600))
-                put("voiceName", voiceName)
-                put("mood", mood)
+            val payload = if (byokKey != null) {
+                JSONObject().apply {
+                    put("contents", JSONArray().put(JSONObject().apply {
+                        put("parts", JSONArray().put(JSONObject().put("text", text.take(600))))
+                    }))
+                    put("generationConfig", JSONObject().apply {
+                        put("responseModalities", JSONArray().put("AUDIO"))
+                        put("speechConfig", JSONObject().apply {
+                            put("voiceConfig", JSONObject().apply {
+                                put("prebuiltVoiceConfig", JSONObject().put("voiceName", voiceName))
+                            })
+                        })
+                    })
+                }
+            } else {
+                JSONObject().apply {
+                    put("action", "tts_preview")
+                    put("text", text.take(600))
+                    put("voiceName", voiceName)
+                    put("mood", mood)
+                }
             }
 
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -298,11 +422,22 @@ object AiChatHelper {
             }
 
             val code = conn.responseCode
-            val body = conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
             if (code == 429) {
-                return AiResult.Error("ఈ రోజు Gemini వాయిస్ పరిమితి (10/day) అయిపోయింది.", isRateLimit = true)
+                return AiResult.Error("Daily Gemini voice limit reached.", isRateLimit = true)
             }
             if (code !in 200..299) return AiResult.Error("HTTP $code")
+
+            if (byokKey != null) {
+                val audio = extractAudioBase64FromResponse(body)
+                return if (audio.isNotEmpty()) {
+                    UsageQuotaManager.reportSuccess()
+                    AiResult.Success(text = text, audioBase64 = audio)
+                } else {
+                    AiResult.Error("No audio returned from TTS")
+                }
+            }
 
             val json = JSONObject(body)
             val audio = json.optString("audioBase64", "")
@@ -312,7 +447,7 @@ object AiChatHelper {
                 AiResult.Success(text = text, audioBase64 = audio)
             } else if (ttsStatus == 429) {
                 UsageQuotaManager.report429RateLimit()
-                AiResult.Error("ఈ రోజు Gemini వాయిస్ పరిమితి (10/day) అయిపోయింది.", isRateLimit = true)
+                AiResult.Error("Daily Gemini voice limit reached.", isRateLimit = true)
             } else {
                 AiResult.Error("TTS error ($ttsStatus)")
             }
@@ -400,6 +535,21 @@ object AiChatHelper {
             val parts = content.optJSONArray("parts") ?: return ""
             if (parts.length() == 0) return ""
             parts.getJSONObject(0).optString("text", "")
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun extractAudioBase64FromResponse(jsonStr: String): String {
+        return try {
+            val obj = JSONObject(jsonStr)
+            val candidates = obj.optJSONArray("candidates") ?: return ""
+            if (candidates.length() == 0) return ""
+            val content = candidates.getJSONObject(0).optJSONObject("content") ?: return ""
+            val parts = content.optJSONArray("parts") ?: return ""
+            if (parts.length() == 0) return ""
+            val inlineData = parts.getJSONObject(0).optJSONObject("inlineData") ?: return ""
+            inlineData.optString("data", "")
         } catch (_: Exception) {
             ""
         }
