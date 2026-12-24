@@ -133,8 +133,8 @@ class GeminiLiveManager(private val context: Context) {
     private fun ensureAudioRouting() {
         try {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            // MODE_IN_COMMUNICATION enables Xiaomi/Android hardware echo cancellation cleanly.
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            // MODE_NORMAL + USAGE_MEDIA uses the full loud main loudspeaker on Xiaomi/Redmi (never quiet earpiece volume).
+            am.mode = AudioManager.MODE_NORMAL
             @Suppress("DEPRECATION")
             am.isSpeakerphoneOn = true
         } catch (_: Throwable) {}
@@ -160,7 +160,7 @@ class GeminiLiveManager(private val context: Context) {
         return AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -240,9 +240,24 @@ class GeminiLiveManager(private val context: Context) {
         playbackThread = null
     }
 
+    private fun boostPcmVolume(pcm: ByteArray, gain: Float = 1.65f): ByteArray {
+        val out = ByteArray(pcm.size)
+        var i = 0
+        while (i + 1 < pcm.size) {
+            val lo = pcm[i].toInt() and 0xFF
+            val hi = pcm[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val boosted = (sample * gain).toInt().coerceIn(-32768, 32767)
+            out[i] = (boosted and 0xFF).toByte()
+            out[i + 1] = ((boosted shr 8) and 0xFF).toByte()
+            i += 2
+        }
+        return out
+    }
+
     private fun enqueueAudio(pcm: ByteArray) {
         if (pcm.isEmpty()) return
-        audioQueue.offer(pcm)
+        audioQueue.offer(boostPcmVolume(pcm, 1.65f))
     }
 
     private fun fetchTokenSync(voiceName: String, kidsMode: Boolean): Triple<String?, String, Boolean> {
