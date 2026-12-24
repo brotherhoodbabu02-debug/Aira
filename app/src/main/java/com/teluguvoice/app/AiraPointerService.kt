@@ -208,6 +208,9 @@ class AiraPointerService : AccessibilityService() {
                 node.getBoundsInScreen(rect)
                 val cx = rect.exactCenterX()
                 val cy = rect.exactCenterY()
+                if (node.isEditable) {
+                    node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                }
                 val nativeClicked = clickNodeOrParent(node)
                 val clicked = if (nativeClicked) {
                     if (cx > 0f && cy > 0f) showPointerPulse(cx, cy)
@@ -650,12 +653,87 @@ class AiraPointerService : AccessibilityService() {
         return if (kept.isNotEmpty()) kept.joinToString(" ") else raw.trim().lowercase()
     }
 
+    private fun getNodeHint(node: AccessibilityNodeInfo): String {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.toString()?.trim().orEmpty()
+        } else {
+            ""
+        }
+    }
+
+    private fun isSearchQuery(rawLower: String, qLower: String): Boolean {
+        val searchWords = listOf("search", "సెర్చ్", "వెతుకు", "find", "lookup")
+        return searchWords.any { qLower == it || rawLower == it || rawLower == "$it bar" || rawLower == "$it box" || rawLower == "$it icon" || rawLower == "$it button" || rawLower == "$it field" }
+    }
+
+    private fun findSearchTarget(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val dm = resources.displayMetrics
+        val topBandLimit = (dm.heightPixels * 0.36f).toInt()
+
+        val topLabeled = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        val topEditable = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        val anywhereLabeled = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.addLast(root)
+        var visited = 0
+
+        while (stack.isNotEmpty() && visited < 750) {
+            val node = stack.removeLast()
+            visited++
+            if (node.isVisibleToUser && !node.isPassword) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (r.width() >= 24 && r.height() >= 24) {
+                    val tLow = node.text?.toString()?.trim().orEmpty().lowercase()
+                    val dLow = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
+                    val hLow = getNodeHint(node).lowercase()
+                    val idLow = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+
+                    val textLooksLikeSearch = listOf(tLow, dLow, hLow).any { s ->
+                        s.contains("search") || s.contains("సెర్చ్") || s.contains("ask meta ai") ||
+                            s.contains("type web address") || s.contains("search or type")
+                    }
+                    val idLooksLikeSearch = idLow.contains("search_bar") || idLow.contains("search_box") ||
+                        idLow.contains("open_search") || idLow.contains("search_plate") ||
+                        idLow.contains("search_src") || idLow.contains("menu_search") ||
+                        idLow.contains("action_search") || idLow.contains("url_bar") ||
+                        idLow == "search" || idLow == "search_button"
+
+                    val isTop = r.top <= topBandLimit
+                    if (textLooksLikeSearch || idLooksLikeSearch) {
+                        if (isTop) {
+                            topLabeled.add(r.top to node)
+                        } else {
+                            anywhereLabeled.add(r.top to node)
+                        }
+                    } else if (isTop && node.isEditable) {
+                        topEditable.add(r.top to node)
+                    }
+                }
+            }
+            for (i in node.childCount - 1 downTo 0) {
+                val child = node.getChild(i)
+                if (child != null) stack.addLast(child)
+            }
+        }
+        return topLabeled.minByOrNull { it.first }?.second
+            ?: topEditable.minByOrNull { it.first }?.second
+            ?: anywhereLabeled.minByOrNull { it.first }?.second
+    }
+
     private fun findBestNode(root: AccessibilityNodeInfo?, query: String): AccessibilityNodeInfo? {
         if (root == null) return null
         val rawLower = query.trim().lowercase()
         val qLower = stripUiFillerWords(query)
         val qNorm = normalize(qLower)
-        val wantsInputField = listOf("search", "type", "input", "box", "field", "message").any { rawLower.contains(it) }
+
+        // Universal Search Bar detection across Phone, Messages, WhatsApp, Contacts, Settings, Chrome, YouTube, etc.
+        if (isSearchQuery(rawLower, qLower)) {
+            findSearchTarget(root)?.let { return it }
+        }
+
+        val wantsInputField = listOf("search", "type", "input", "box", "field", "message", "సెర్చ్").any { rawLower.contains(it) }
 
         val exactMatches = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
         val partialMatches = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
@@ -664,24 +742,31 @@ class AiraPointerService : AccessibilityService() {
         stack.addLast(root)
         var visited = 0
 
-        while (stack.isNotEmpty() && visited < 450) {
+        while (stack.isNotEmpty() && visited < 750) {
             val node = stack.removeLast()
             visited++
 
             val text = node.text?.toString()?.trim().orEmpty()
             val desc = node.contentDescription?.toString()?.trim().orEmpty()
+            val hint = getNodeHint(node)
             val skipEditable = node.isEditable && !wantsInputField
-            if (node.isVisibleToUser && !node.isPassword && !skipEditable && (text.isNotEmpty() || desc.isNotEmpty())) {
+            if (node.isVisibleToUser && !node.isPassword && !skipEditable && (text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty())) {
                 val tLow = text.lowercase()
                 val dLow = desc.lowercase()
+                val hLow = hint.lowercase()
                 val tNorm = normalize(tLow)
                 val dNorm = normalize(dLow)
+                val hNorm = normalize(hLow)
                 val r = Rect()
                 node.getBoundsInScreen(r)
 
-                if (tLow == qLower || dLow == qLower || (qNorm.isNotEmpty() && (tNorm == qNorm || dNorm == qNorm))) {
+                if (tLow == qLower || dLow == qLower || hLow == qLower ||
+                    (qNorm.isNotEmpty() && (tNorm == qNorm || dNorm == qNorm || hNorm == qNorm))
+                ) {
                     exactMatches.add(r.top to node)
-                } else if (tLow.contains(qLower) || dLow.contains(qLower) || (qNorm.length >= 2 && (tNorm.contains(qNorm) || dNorm.contains(qNorm)))) {
+                } else if (tLow.contains(qLower) || dLow.contains(qLower) || hLow.contains(qLower) ||
+                    (qNorm.length >= 2 && (tNorm.contains(qNorm) || dNorm.contains(qNorm) || hNorm.contains(qNorm)))
+                ) {
                     partialMatches.add(r.top to node)
                 }
             }
@@ -734,7 +819,7 @@ class AiraPointerService : AccessibilityService() {
     private fun clickNodeOrParent(startNode: AccessibilityNodeInfo): Boolean {
         var cur: AccessibilityNodeInfo? = startNode
         var depth = 0
-        while (cur != null && depth < 5) {
+        while (cur != null && depth < 8) {
             if (cur.isClickable) {
                 if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                     return true
