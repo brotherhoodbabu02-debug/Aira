@@ -215,6 +215,29 @@ private fun buildLiveToolsJson(): JSONArray {
                 .put("required", JSONArray().put("contact_name").put("message"))
             )
         )
+        put(JSONObject()
+            .put("name", "open_whatsapp_chat")
+            .put("description", "Open a specific contact's WhatsApp chat directly using local phone contacts.")
+            .put("parameters", JSONObject()
+                .put("type", "OBJECT")
+                .put("properties", JSONObject()
+                    .put("contact_name", strProp("Contact name"))
+                )
+                .put("required", JSONArray().put("contact_name"))
+            )
+        )
+        put(JSONObject()
+            .put("name", "screen_action")
+            .put("description", "Full on-device Android screen agent (0 extra cost): read_screen (returns numbered UI map of EVERY clickable BTN/INPUT/ROW/TOGGLE plus visible text on ANY app, even newly installed apps); tap_element (target='<id>' from read_screen); tap_item (target='1'/'2'/'3' for 1st/2nd/3rd list row or grid card); tap (button/search bar label); type (exact Telugu Unicode or English); press_enter (submit search/enter after typing); take_photo (camera shutter); switch_camera (selfie/front or rear camera); scroll_down/up/left/right; show_numbers; hide_numbers; tap_number; back; home; recents; hide_pill. Banking/UPI/payment screens are blocked.")
+            .put("parameters", JSONObject()
+                .put("type", "OBJECT")
+                .put("properties", JSONObject()
+                    .put("action", strProp("Screen action name"))
+                    .put("target", strProp("Optional target label, element ID, item index, or text to type"))
+                )
+                .put("required", JSONArray().put("action"))
+            )
+        )
     }
 }
 
@@ -1451,10 +1474,10 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 } else {
                     val actLow = action.lowercase()
                     when (actLow) {
-                        "tap", "tap_item", "tap_number" -> svc.showStatusPill("Tapping...", android.graphics.Color.parseColor("#60A5FA"))
+                        "tap", "tap_item", "tap_number", "tap_element", "tap_id", "click_id" -> svc.showStatusPill("Tapping...", android.graphics.Color.parseColor("#60A5FA"))
                         "type" -> svc.showStatusPill("Typing...", android.graphics.Color.parseColor("#A78BFA"))
                         "scroll_down", "scroll_up", "scroll_left", "scroll_right" -> svc.showStatusPill("Scrolling...", android.graphics.Color.parseColor("#38BDF8"))
-                        "read_screen", "read" -> svc.showStatusPill("Reading...", android.graphics.Color.parseColor("#FBBF24"))
+                        "read_screen", "read", "scan_screen", "screen_text" -> svc.showStatusPill("Scanning screen...", android.graphics.Color.parseColor("#FBBF24"))
                         "press_enter", "enter", "submit" -> svc.showStatusPill("Searching...", android.graphics.Color.parseColor("#34D399"))
                         "take_photo", "shutter", "capture_photo" -> svc.showStatusPill("Taking photo...", android.graphics.Color.parseColor("#34D399"))
                         "switch_camera", "selfie_camera", "front_camera", "flip_camera" -> svc.showStatusPill("Switching camera...", android.graphics.Color.parseColor("#60A5FA"))
@@ -1462,7 +1485,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     val (ok, replyMsg) = svc.executeAction(action, target)
                     if (ok) {
                         AiraSafety.logActivity("Pointer: $action $target".trim())
-                        if (actLow != "read_screen" && actLow != "read") {
+                        if (actLow != "read_screen" && actLow != "read" && actLow != "scan_screen" && actLow != "screen_text") {
                             svc.showStatusPill("Done", android.graphics.Color.parseColor("#34D399"))
                         }
                     } else {
@@ -1474,7 +1497,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     }
                     val respObj = JSONObject()
                         .put("status", if (ok) "ok" else "failed")
-                    if (actLow == "read_screen" || actLow == "read") {
+                    if (actLow == "read_screen" || actLow == "read" || actLow == "scan_screen" || actLow == "screen_text") {
                         respObj.put("screen_text", replyMsg)
                         respObj.put("instruction", "Use screen_text to answer the user accurately in English (or Telugu only if requested), e.g., recommend the best option or cheapest ride with exact price/rating.")
                     } else if (ok) {
