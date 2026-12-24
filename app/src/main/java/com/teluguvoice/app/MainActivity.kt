@@ -308,7 +308,9 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         mutableStateOf(prefs.getBoolean("auto_start_live_on_open", false))
     }
     var userGeminiApiKeyInput by remember {
-        mutableStateOf(AiraByokPrefs.getUserApiKey(context))
+        val savedKey = AiraByokPrefs.getUserApiKey(context)
+        AiChatHelper.directApiKey = savedKey
+        mutableStateOf(savedKey)
     }
     var byokStatusNote by remember {
         mutableStateOf(
@@ -724,6 +726,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         val compactPayload = buildCompactQuestion(safeUserQuestion)
         val memCtx = UserMemoryManager.buildShortAiContext(context)
         scope.launch {
+            AiChatHelper.directApiKey = AiraByokPrefs.getUserApiKey(context)
             AiChatHelper.askGeminiStream(
                 question = compactPayload,
                 mood = detectedMood.name,
@@ -3179,6 +3182,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             onClick = {
                                 val cleanKey = userGeminiApiKeyInput.trim()
                                 AiraByokPrefs.setUserApiKey(context, cleanKey)
+                                AiChatHelper.directApiKey = cleanKey
                                 byokStatusNote = if (cleanKey.length >= 10) "Direct Mode ON (No Cloudflare)" else "Key too short (using Worker)"
                             }
                         ) {
@@ -3188,6 +3192,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             onClick = {
                                 userGeminiApiKeyInput = ""
                                 AiraByokPrefs.setUserApiKey(context, "")
+                                AiChatHelper.directApiKey = ""
                                 byokStatusNote = "Default Worker Mode"
                             }
                         ) {
