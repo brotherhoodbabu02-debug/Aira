@@ -48,6 +48,9 @@ class AiraPointerService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pointerView: View? = null
     private var numberOverlayView: NumberOverlayView? = null
+    private var statusPillView: View? = null
+    private var statusPillText: android.widget.TextView? = null
+    private var statusPillDot: View? = null
     private var windowManager: WindowManager? = null
     private var numberedTargets: List<NumberedTarget> = emptyList()
 
@@ -67,11 +70,13 @@ class AiraPointerService : AccessibilityService() {
     override fun onInterrupt() {
         removePointer()
         hideNumberOverlay()
+        hideStatusPill()
     }
 
     override fun onDestroy() {
         removePointer()
         hideNumberOverlay()
+        hideStatusPill()
         if (instance === this) {
             instance = null
         }
@@ -223,6 +228,30 @@ class AiraPointerService : AccessibilityService() {
                 }
                 if (clicked && numbersShowing) scheduleNumberRefresh(850L)
                 clicked to if (clicked) "Tapped '$cleanTarget'." else "Tap failed."
+            }
+            "read_screen", "read", "screen_text" -> {
+                showStatusPill("Reading...", Color.parseColor("#60A5FA"))
+                val text = readScreenText(getActiveAppRoot())
+                if (text.isBlank()) {
+                    false to "No readable text found on this screen."
+                } else {
+                    true to text
+                }
+            }
+            "press_enter", "enter", "submit", "search_submit" -> {
+                showStatusPill("Searching...", Color.parseColor("#FBBF24"))
+                val ok = pressEnterOrSearch()
+                if (ok && numbersShowing) scheduleNumberRefresh(900L)
+                ok to if (ok) "Pressed Enter/Search." else "Could not find Search/Enter key."
+            }
+            "take_photo", "shutter", "capture_photo" -> {
+                showStatusPill("Taking photo...", Color.parseColor("#34D399"))
+                val ok = tapCameraShutter()
+                ok to if (ok) "Captured photo." else "Could not find camera shutter button."
+            }
+            "hide_pill" -> {
+                hideStatusPill()
+                true to "Status pill hidden."
             }
             else -> false to "Unknown screen action."
         }
@@ -983,6 +1012,232 @@ class AiraPointerService : AccessibilityService() {
         return true
     }
 
+    private fun readScreenText(root: AccessibilityNodeInfo?): String {
+        if (root == null) return ""
+        val dm = resources.displayMetrics
+        val bandPx = (28f * dm.density).toInt().coerceAtLeast(1)
+        data class TextEntry(val top: Int, val left: Int, val text: String)
+        val entries = mutableListOf<TextEntry>()
+        val seen = LinkedHashSet<String>()
+
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.addLast(root)
+        var visited = 0
+        while (stack.isNotEmpty() && visited < 750 && entries.size < 140) {
+            val node = stack.removeLast()
+            visited++
+            if (node.isVisibleToUser && !node.isPassword) {
+                val t = node.text?.toString()?.trim().orEmpty()
+                val d = node.contentDescription?.toString()?.trim().orEmpty()
+                val picked = when {
+                    t.isNotEmpty() -> t
+                    d.isNotEmpty() && d.length <= 80 -> d
+                    else -> ""
+                }
+                val clean = picked.replace(Regex("\\s+"), " ").trim()
+                if (clean.length in 1..110) {
+                    val key = clean.lowercase()
+                    if (seen.add(key)) {
+                        val r = Rect()
+                        node.getBoundsInScreen(r)
+                        entries.add(TextEntry(r.top, r.left, clean))
+                    }
+                }
+            }
+            for (i in node.childCount - 1 downTo 0) {
+                val child = node.getChild(i)
+                if (child != null) stack.addLast(child)
+            }
+        }
+        val sorted = entries.sortedWith(compareBy<TextEntry>({ it.top / bandPx }, { it.left }))
+        val sb = StringBuilder()
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg.isNotEmpty()) sb.append("App: ").append(pkg).append("\n")
+        for (e in sorted) {
+            if (sb.length + e.text.length + 3 > 2200) break
+            sb.append(e.text).append(" - ")
+        }
+        return sb.toString().trim().removeSuffix("-").trim()
+    }
+
+    private fun pressEnterOrSearch(): Boolean {
+        val root = getActiveAppRoot() ?: return false
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        val inputNode = if (focused != null && !focused.isPassword) focused else findEditableNode(root)
+        if (inputNode != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val imeEnter = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+            if (inputNode.performAction(imeEnter)) {
+                return true
+            }
+        }
+        // Fallback 1: look for a visible Search / Go / Submit / Done action button on screen
+        val actionKeywords = listOf("search", "go", "submit", "send", "done", "next")
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.addLast(root)
+        var visited = 0
+        var fallbackBtn: AccessibilityNodeInfo? = null
+        while (stack.isNotEmpty() && visited < 500) {
+            val node = stack.removeLast()
+            visited++
+            if (node.isVisibleToUser && !node.isPassword && !node.isEditable && node.isClickable) {
+                val d = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
+                val t = node.text?.toString()?.trim().orEmpty().lowercase()
+                if (actionKeywords.any { d == it || t == it }) {
+                    fallbackBtn = node
+                    break
+                }
+            }
+            for (i in node.childCount - 1 downTo 0) {
+                val child = node.getChild(i)
+                if (child != null) stack.addLast(child)
+            }
+        }
+        if (fallbackBtn != null && clickNodeOrParent(fallbackBtn)) {
+            return true
+        }
+        // Fallback 2: tap keyboard bottom-right Enter/Search key area (works on Gboard/Xiaomi keyboards)
+        val dm = resources.displayMetrics
+        return performTap(dm.widthPixels * 0.90f, dm.heightPixels * 0.92f)
+    }
+
+    private fun tapCameraShutter(): Boolean {
+        val root = getActiveAppRoot()
+        val dm = resources.displayMetrics
+        val minY = (dm.heightPixels * 0.62f).toInt()
+        if (root != null) {
+            val stack = ArrayDeque<AccessibilityNodeInfo>()
+            stack.addLast(root)
+            var visited = 0
+            while (stack.isNotEmpty() && visited < 550) {
+                val node = stack.removeLast()
+                visited++
+                if (node.isVisibleToUser && !node.isPassword) {
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    if (r.top >= minY) {
+                        val id = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+                        val d = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
+                        val t = node.text?.toString()?.trim().orEmpty().lowercase()
+                        val isShutterId = id.contains("shutter") || id.contains("capture") || id.contains("take_photo") || id.contains("photo_btn")
+                        val isShutterDesc = d.contains("take photo") || d.contains("shutter") || d.contains("capture") || d == "photo" || t == "shutter"
+                        if (isShutterId || isShutterDesc) {
+                            val ok = clickNodeOrParent(node)
+                            if (ok) {
+                                showPointerPulse(r.exactCenterX(), r.exactCenterY())
+                                return true
+                            }
+                            return performTap(r.exactCenterX(), r.exactCenterY())
+                        }
+                    }
+                }
+                for (i in node.childCount - 1 downTo 0) {
+                    val child = node.getChild(i)
+                    if (child != null) stack.addLast(child)
+                }
+            }
+        }
+        // Fallback: standard bottom-center shutter button position
+        return performTap(dm.widthPixels * 0.50f, dm.heightPixels * 0.84f)
+    }
+
+    fun showStatusPill(statusText: String, dotColor: Int = Color.parseColor("#34D399")) {
+        val wm = windowManager ?: return
+        mainHandler.post {
+            val existing = statusPillView
+            if (existing != null && statusPillText != null) {
+                statusPillText?.text = statusText
+                (statusPillDot?.background as? GradientDrawable)?.setColor(dotColor)
+                return@post
+            }
+            val density = resources.displayMetrics.density
+            val row = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((14 * density).toInt(), (8 * density).toInt(), (10 * density).toInt(), (8 * density).toInt())
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 24f * density
+                    setColor(Color.parseColor("#E6111827"))
+                    setStroke((1 * density).toInt(), Color.parseColor("#33FFFFFF"))
+                }
+                elevation = 8f * density
+            }
+            val dot = View(this).apply {
+                val sz = (10 * density).toInt()
+                layoutParams = android.widget.LinearLayout.LayoutParams(sz, sz).apply {
+                    rightMargin = (8 * density).toInt()
+                }
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(dotColor)
+                }
+            }
+            val label = android.widget.TextView(this).apply {
+                text = statusText
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    rightMargin = (12 * density).toInt()
+                }
+            }
+            val stopBtn = android.widget.TextView(this).apply {
+                text = "Stop"
+                setTextColor(Color.WHITE)
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding((12 * density).toInt(), (5 * density).toInt(), (12 * density).toInt(), (5 * density).toInt())
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = 16f * density
+                    setColor(Color.parseColor("#EF4444"))
+                }
+                setOnClickListener {
+                    hideStatusPill()
+                    onStopAgentClicked?.invoke()
+                }
+            }
+            row.addView(dot)
+            row.addView(label)
+            row.addView(stopBtn)
+
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                y = (38 * density).toInt()
+            }
+            try {
+                wm.addView(row, params)
+                statusPillView = row
+                statusPillText = label
+                statusPillDot = dot
+            } catch (_: Exception) {
+                statusPillView = null
+            }
+        }
+    }
+
+    fun hideStatusPill() {
+        mainHandler.post {
+            val view = statusPillView ?: return@post
+            try {
+                windowManager?.removeView(view)
+            } catch (_: Exception) { }
+            statusPillView = null
+            statusPillText = null
+            statusPillDot = null
+        }
+    }
+
     private fun showPointerPulse(x: Float, y: Float) {
         val wm = windowManager ?: return
         mainHandler.post {
@@ -1031,6 +1286,9 @@ class AiraPointerService : AccessibilityService() {
         @Volatile
         var instance: AiraPointerService? = null
             private set
+
+        @Volatile
+        var onStopAgentClicked: (() -> Unit)? = null
 
         private val LIST_ITEM_NOUNS = listOf(
             "chat", "contact", "result", "item", "row", "person", "one", "message",
@@ -1103,7 +1361,9 @@ class AiraPointerService : AccessibilityService() {
         )
 
         private val DANGEROUS_TAP_WORDS = listOf(
-            "pay ", "send money", "transfer", "delete account", "uninstall", "factory reset", "confirm payment"
+            "pay ₹", "pay rs", "pay now", "proceed to pay", "pay ", "send money", "transfer",
+            "delete account", "uninstall", "factory reset", "confirm payment",
+            "place order", "complete order", "confirm order", "complete payment"
         )
     }
 }
