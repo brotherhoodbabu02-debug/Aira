@@ -1226,7 +1226,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         processNextQueueRef = { processNextQueuedCommand() }
         AiraPointerService.onStopAgentClicked = {
             mainHandler.post {
-                liveManager.stop()
+                liveManager.disconnect()
                 AiraPointerService.instance?.hideStatusPill()
             }
         }
