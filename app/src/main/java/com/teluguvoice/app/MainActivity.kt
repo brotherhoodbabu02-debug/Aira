@@ -1456,7 +1456,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         "scroll_down", "scroll_up", "scroll_left", "scroll_right" -> svc.showStatusPill("Scrolling...", android.graphics.Color.parseColor("#38BDF8"))
                         "read_screen", "read" -> svc.showStatusPill("Reading...", android.graphics.Color.parseColor("#FBBF24"))
                         "press_enter", "enter", "submit" -> svc.showStatusPill("Searching...", android.graphics.Color.parseColor("#34D399"))
-                        "take_photo", "shutter" -> svc.showStatusPill("Camera...", android.graphics.Color.parseColor("#34D399"))
+                        "take_photo", "shutter", "capture_photo" -> svc.showStatusPill("Taking photo...", android.graphics.Color.parseColor("#34D399"))
+                        "switch_camera", "selfie_camera", "front_camera", "flip_camera" -> svc.showStatusPill("Switching camera...", android.graphics.Color.parseColor("#60A5FA"))
                     }
                     val (ok, replyMsg) = svc.executeAction(action, target)
                     if (ok) {
@@ -4267,8 +4268,16 @@ private fun openAppSafely(
     if (q.contains("setting")) {
         launchWithFeedback(Intent(Settings.ACTION_SETTINGS), "Settings")?.let { return it }
     }
-    if (q.contains("camera") || rawQ.contains("కెమెరా")) {
-        launchWithFeedback(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA), "Camera")?.let { return it }
+    if (q.contains("camera") || q.contains("selfie") || rawQ.contains("కెమెరా") || rawQ.contains("సెల్ఫీ")) {
+        val wantsFront = listOf("selfie", "front", "సెల్ఫీ", "ఫ్రంట్", "ముందు").any { q.contains(it) || rawQ.contains(it) }
+        val camIntent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
+            if (wantsFront) {
+                putExtra("android.intent.extras.CAMERA_FACING", android.hardware.Camera.CameraInfo.CAMERA_FACING_FRONT)
+                putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
+                putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
+            }
+        }
+        launchWithFeedback(camIntent, if (wantsFront) "Selfie Camera" else "Camera")?.let { return it }
     }
     if (listOf("phone", "dialer", "phone call", "calls", "ఫోన్", "కాల్").any { q == it || q.contains(it) || rawQ.contains(it) } &&
         !q.contains("phonepe") && !q.contains("speaker") && !q.contains("headphone")
