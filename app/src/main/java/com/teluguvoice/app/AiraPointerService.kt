@@ -273,6 +273,11 @@ class AiraPointerService : AccessibilityService() {
                 val ok = tapSwitchCameraButton()
                 ok to if (ok) "Switched camera." else "Could not find camera switch button."
             }
+            "open_last_photo", "open_photo", "view_photo", "latest_photo" -> {
+                showStatusPill("Opening photo...", Color.parseColor("#34D399"))
+                val ok = openLastPhotoThumbnail()
+                ok to if (ok) "Opened latest photo." else "Could not open latest photo."
+            }
             "hide_pill" -> {
                 hideStatusPill()
                 true to "Status pill hidden."
@@ -1365,6 +1370,41 @@ class AiraPointerService : AccessibilityService() {
         return performTap(dm.widthPixels * 0.78f, dm.heightPixels * 0.82f)
     }
 
+    private fun openLastPhotoThumbnail(): Boolean {
+        val root = getActiveAppRoot()
+        val dm = resources.displayMetrics
+        val minY = (dm.heightPixels * 0.68f).toInt()
+        val maxY = (dm.heightPixels * 0.96f).toInt()
+        if (root != null) {
+            val stack = ArrayDeque<AccessibilityNodeInfo>()
+            stack.addLast(root)
+            var visited = 0
+            while (stack.isNotEmpty() && visited < 700) {
+                val node = stack.removeLast()
+                visited++
+                if (node.isVisibleToUser && !node.isPassword) {
+                    val r = Rect()
+                    node.getBoundsInScreen(r)
+                    if (r.top >= minY && r.bottom <= maxY && r.width() >= 40 && r.height() >= 40) {
+                        val id = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+                        val d = node.contentDescription?.toString()?.trim().orEmpty().lowercase()
+                        val isThumbId = id.contains("thumb") || id.contains("gallery") || id.contains("preview") || id.contains("last_photo")
+                        val isThumbDesc = d.contains("gallery") || d.contains("photo preview") || d.contains("view photo") || d.contains("most recent") || d.contains("review")
+                        if (isThumbId || isThumbDesc) {
+                            return performTap(r.exactCenterX(), r.exactCenterY())
+                        }
+                    }
+                }
+                for (i in node.childCount - 1 downTo 0) {
+                    val child = node.getChild(i)
+                    if (child != null) stack.addLast(child)
+                }
+            }
+        }
+        // Universal fallback: bottom-left gallery thumbnail beside shutter button across Android Camera apps.
+        return performTap(dm.widthPixels * 0.22f, dm.heightPixels * 0.82f)
+    }
+
     fun showStatusPill(statusText: String, dotColor: Int = Color.parseColor("#34D399")) {
         val wm = windowManager ?: return
         mainHandler.post {
@@ -1479,6 +1519,9 @@ class AiraPointerService : AccessibilityService() {
     }
 
     private fun showPointerPulse(x: Float, y: Float) {
+        // Stage 26: Zero-arrow/cursor clean screen mode — keep screen completely unobstructed.
+        return
+        @Suppress("UNREACHABLE_CODE")
         val wm = windowManager ?: return
         mainHandler.post {
             removePointer()
