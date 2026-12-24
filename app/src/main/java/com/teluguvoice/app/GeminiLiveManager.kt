@@ -23,8 +23,26 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+
+object AiraByokPrefs {
+    private const val PREFS_NAME = "aira_byok_prefs"
+    private const val KEY_USER_GEMINI_API_KEY = "user_gemini_api_key"
+
+    fun getUserApiKey(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_USER_GEMINI_API_KEY, "").orEmpty().trim()
+    }
+
+    fun setUserApiKey(context: Context, key: String) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_USER_GEMINI_API_KEY, key.trim()).apply()
+    }
+
+    fun hasUserApiKey(context: Context): Boolean = getUserApiKey(context).length >= 10
+}
 
 class GeminiLiveManager(private val context: Context) {
 
@@ -47,7 +65,7 @@ class GeminiLiveManager(private val context: Context) {
     }
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
@@ -62,6 +80,7 @@ class GeminiLiveManager(private val context: Context) {
     @Volatile private var lastResumptionHandle: String? = null
     @Volatile private var isStreamingVoiceSession = false
     @Volatile private var activeToken: String? = null
+    @Volatile private var activeDirectKey: String? = null
     @Volatile private var activeModel: String = "models/gemini-4-live"
     @Volatile private var activeVoice: String = "Despina"
     @Volatile private var activeToolsJson: JSONArray? = null
@@ -74,6 +93,13 @@ class GeminiLiveManager(private val context: Context) {
     private val isAiSpeaking = AtomicBoolean(false)
     private var micThread: Thread? = null
 
+    // Dedicated jitter-buffered audio playback thread so WebSocket reader NEVER blocks.
+    private val audioQueue = LinkedBlockingQueue<ByteArray>()
+    private val playbackRunning = AtomicBoolean(false)
+    private var playbackThread: Thread? = null
+    private val turnPrebufferStarted = AtomicBoolean(false)
+    private var bufferedBytesForTurn = 0
+
     fun setListener(l: Listener) {
         this.listener = l
     }
@@ -83,34 +109,59 @@ class GeminiLiveManager(private val context: Context) {
         return "https:" + "//" + domain + "/live_token"
     }
 
-    private fun buildWsUrl(token: String): String {
+    private fun buildWsUrl(token: String, directApiKey: String?): String {
         val host = "generativelanguage.googleapis.com"
-        val path = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"
-        return "wss:" + "//" + host + path + "?access_token=" + token
+        return if (!directApiKey.isNullOrBlank()) {
+            val path = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+            "wss:" + "//" + host + path + "?key=" + directApiKey
+        } else {
+            val path = "/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContentConstrained"
+            "wss:" + "//" + host + path + "?access_token=" + token
+        }
     }
 
-    private fun ensureLoudSpeaker() {
+    private fun buildDirectSystemPrompt(): String {
+        return "You are Aira, a warm, witty AI voice companion talking live with the user. " +
+            "LANGUAGE RULE: Always speak in natural, friendly spoken English by default. Switch to Telugu ONLY when the user explicitly asks you to speak in Telugu. " +
+            "STYLE: Talk like a relaxed best friend, short natural replies, use contractions, never use robotic greetings like Good afternoon or How may I assist you. " +
+            "HONESTY: Never pretend to be human. Never claim an action succeeded if a tool returned failed or blocked. " +
+            "PHONE ACTIONS: Use call_contact, set_alarm, toggle_torch, open_app, play_music, open_whatsapp_chat, send_whatsapp. Always ask confirmation before calls or messages. " +
+            "SCREEN AGENT: Use screen_action for on-device control: read_screen (read visible prices, ratings, ride options), press_enter (submit search after typing), take_photo (tap camera shutter), tap_item (1st/2nd/3rd row or grid card), tap (search bar or button), type (preserve exact Telugu Unicode or English requested), scroll_down/up/left/right, show_numbers, hide_numbers, tap_number, back, home. " +
+            "Chain steps naturally for multi-step goals. Never tap final Pay, Place Order, or UPI buttons — pause and tell the user it is their turn."
+    }
+
+    private fun ensureAudioRouting() {
         try {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            am.mode = AudioManager.MODE_NORMAL
+            // MODE_IN_COMMUNICATION enables Xiaomi/Android hardware echo cancellation cleanly.
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION")
             am.isSpeakerphoneOn = true
         } catch (_: Throwable) {}
     }
 
+    private fun restoreAudioRouting() {
+        try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.mode = AudioManager.MODE_NORMAL
+        } catch (_: Throwable) {}
+    }
+
     private fun createAudioTrack24k(): AudioTrack {
-        ensureLoudSpeaker()
+        ensureAudioRouting()
         val sampleRate = 24000
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        val bufSize = (minBuf * 2).coerceAtLeast(16384)
+        // ~2 full seconds of 24kHz 16-bit mono PCM (48,000 bytes/sec) to eliminate underruns/stuttering.
+        val bufSize = (minBuf * 6).coerceAtLeast(96000)
         return AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(1)
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
             .setAudioFormat(
@@ -123,6 +174,75 @@ class GeminiLiveManager(private val context: Context) {
             .setBufferSizeInBytes(bufSize)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+    }
+
+    private fun startBufferedPlaybackThread(track: AudioTrack) {
+        stopBufferedPlaybackThread()
+        audioQueue.clear()
+        turnPrebufferStarted.set(false)
+        bufferedBytesForTurn = 0
+        playbackRunning.set(true)
+
+        playbackThread = Thread {
+            // ~180ms jitter pre-buffer (24000 Hz * 2 bytes * 0.18s = 8640 bytes)
+            val prebufferThresholdBytes = 8640
+            val pendingList = ArrayList<ByteArray>()
+            try {
+                while (playbackRunning.get()) {
+                    val chunk = audioQueue.poll(120, TimeUnit.MILLISECONDS)
+                    if (chunk == null) {
+                        // If a tiny short reply finished arriving below threshold, flush it right away.
+                        if (!turnPrebufferStarted.get() && pendingList.isNotEmpty()) {
+                            turnPrebufferStarted.set(true)
+                            try { track.play() } catch (_: Throwable) {}
+                            for (p in pendingList) {
+                                try { track.write(p, 0, p.size) } catch (_: Throwable) {}
+                            }
+                            pendingList.clear()
+                            bufferedBytesForTurn = 0
+                        }
+                        continue
+                    }
+
+                    if (!turnPrebufferStarted.get()) {
+                        pendingList.add(chunk)
+                        bufferedBytesForTurn += chunk.size
+                        if (bufferedBytesForTurn >= prebufferThresholdBytes) {
+                            turnPrebufferStarted.set(true)
+                            try { track.play() } catch (_: Throwable) {}
+                            for (p in pendingList) {
+                                try { track.write(p, 0, p.size) } catch (_: Throwable) {}
+                            }
+                            pendingList.clear()
+                            bufferedBytesForTurn = 0
+                        }
+                    } else {
+                        try { track.write(chunk, 0, chunk.size) } catch (_: Throwable) {}
+                    }
+                }
+            } catch (_: InterruptedException) {
+            } finally {
+                pendingList.clear()
+            }
+        }.apply {
+            priority = Thread.MAX_PRIORITY
+            name = "AiraAudioPlayback"
+            start()
+        }
+    }
+
+    private fun stopBufferedPlaybackThread() {
+        playbackRunning.set(false)
+        audioQueue.clear()
+        turnPrebufferStarted.set(false)
+        bufferedBytesForTurn = 0
+        try { playbackThread?.interrupt() } catch (_: Throwable) {}
+        playbackThread = null
+    }
+
+    private fun enqueueAudio(pcm: ByteArray) {
+        if (pcm.isEmpty()) return
+        audioQueue.offer(pcm)
     }
 
     private fun fetchTokenSync(voiceName: String, kidsMode: Boolean): Triple<String?, String, Boolean> {
@@ -162,30 +282,41 @@ class GeminiLiveManager(private val context: Context) {
     fun sendTextTurn(promptText: String, voiceName: String, mood: String) {
         Thread {
             val startMs = System.currentTimeMillis()
-            val (token, err, is429) = fetchTokenSync(voiceName, kidsMode = false)
-            if (token == null) {
-                mainHandler.post { listener?.onFallbackNeeded(err, is429) }
-                return@Thread
+            val directKey = AiraByokPrefs.getUserApiKey(context).takeIf { it.length >= 10 }
+            val token: String
+            if (directKey != null) {
+                activeModel = "models/gemini-4-live"
+                token = ""
+            } else {
+                val (fetchedTok, err, is429) = fetchTokenSync(voiceName, kidsMode = false)
+                if (fetchedTok == null) {
+                    mainHandler.post { listener?.onFallbackNeeded(err, is429) }
+                    return@Thread
+                }
+                token = fetchedTok
             }
 
             val settled = AtomicBoolean(false)
             val firstAudioSent = AtomicBoolean(false)
             val transcriptBuf = StringBuilder()
 
+            stopBufferedPlaybackThread()
             try {
                 audioTrack?.stop()
                 audioTrack?.release()
             } catch (_: Throwable) {}
-            val track = createAudioTrack24k().apply { play() }
+            val track = createAudioTrack24k()
             audioTrack = track
+            startBufferedPlaybackThread(track)
 
-            val req = Request.Builder().url(buildWsUrl(token)).build()
+            val req = Request.Builder().url(buildWsUrl(token, directKey)).build()
             val ws = client.newWebSocket(req, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     val setupObj = JSONObject().apply {
                         put("model", activeModel)
                         put("generationConfig", JSONObject().apply {
                             put("responseModalities", JSONArray().put("AUDIO"))
+                            put("temperature", 1.15)
                             put("speechConfig", JSONObject().apply {
                                 put("voiceConfig", JSONObject().apply {
                                     put("prebuiltVoiceConfig", JSONObject().apply {
@@ -194,6 +325,11 @@ class GeminiLiveManager(private val context: Context) {
                                 })
                             })
                         })
+                        if (directKey != null) {
+                            put("systemInstruction", JSONObject().put(
+                                "parts", JSONArray().put(JSONObject().put("text", buildDirectSystemPrompt()))
+                            ))
+                        }
                         put("outputAudioTranscription", JSONObject())
                         put("contextWindowCompression", JSONObject().apply {
                             put("slidingWindow", JSONObject())
@@ -257,7 +393,7 @@ class GeminiLiveManager(private val context: Context) {
                                         val lat = System.currentTimeMillis() - startMs
                                         mainHandler.post { listener?.onFirstAudio(lat) }
                                     }
-                                    try { track.write(pcm, 0, pcm.size) } catch (_: Throwable) {}
+                                    enqueueAudio(pcm)
                                 }
                             }
                         }
@@ -316,20 +452,36 @@ class GeminiLiveManager(private val context: Context) {
         isStreamingVoiceSession = true
 
         Thread {
-            val (token, err, is429) = fetchTokenSync(voiceName, kidsMode)
-            if (token == null) {
-                isStreamingVoiceSession = false
-                mainHandler.post { voiceListener?.onError(err, is429) }
-                return@Thread
+            val directKey = AiraByokPrefs.getUserApiKey(context).takeIf { it.length >= 10 }
+            if (directKey != null) {
+                activeDirectKey = directKey
+                activeToken = ""
+                activeModel = "models/gemini-4-live"
+                connectVoiceWebSocket(token = "", directApiKey = directKey)
+            } else {
+                activeDirectKey = null
+                val (token, err, is429) = fetchTokenSync(voiceName, kidsMode)
+                if (token == null) {
+                    isStreamingVoiceSession = false
+                    mainHandler.post { voiceListener?.onError(err, is429) }
+                    return@Thread
+                }
+                activeToken = token
+                connectVoiceWebSocket(token = token, directApiKey = null)
             }
-            activeToken = token
-            connectVoiceWebSocket(token)
         }.start()
     }
 
-    private fun connectVoiceWebSocket(token: String) {
-        val req = Request.Builder().url(buildWsUrl(token)).build()
-        audioTrack = createAudioTrack24k().apply { play() }
+    private fun connectVoiceWebSocket(token: String, directApiKey: String?) {
+        val req = Request.Builder().url(buildWsUrl(token, directApiKey)).build()
+        stopBufferedPlaybackThread()
+        try {
+            audioTrack?.stop()
+            audioTrack?.release()
+        } catch (_: Throwable) {}
+        val track = createAudioTrack24k()
+        audioTrack = track
+        startBufferedPlaybackThread(track)
 
         activeWs = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -337,6 +489,7 @@ class GeminiLiveManager(private val context: Context) {
                     put("model", activeModel)
                     put("generationConfig", JSONObject().apply {
                         put("responseModalities", JSONArray().put("AUDIO"))
+                        put("temperature", 1.15)
                         put("speechConfig", JSONObject().apply {
                             put("voiceConfig", JSONObject().apply {
                                 put("prebuiltVoiceConfig", JSONObject().apply {
@@ -345,6 +498,11 @@ class GeminiLiveManager(private val context: Context) {
                             })
                         })
                     })
+                    if (!directApiKey.isNullOrBlank()) {
+                        put("systemInstruction", JSONObject().put(
+                            "parts", JSONArray().put(JSONObject().put("text", buildDirectSystemPrompt()))
+                        ))
+                    }
                     put("inputAudioTranscription", JSONObject())
                     put("outputAudioTranscription", JSONObject())
                     put("contextWindowCompression", JSONObject().apply {
@@ -386,10 +544,11 @@ class GeminiLiveManager(private val context: Context) {
                     }
 
                     if (json.has("goAway") && isStreamingVoiceSession) {
-                        val tok = activeToken
-                        if (!tok.isNullOrBlank()) {
+                        val tok = activeToken.orEmpty()
+                        val dKey = activeDirectKey
+                        if (tok.isNotBlank() || !dKey.isNullOrBlank()) {
                             mainHandler.postDelayed({
-                                if (isStreamingVoiceSession) connectVoiceWebSocket(tok)
+                                if (isStreamingVoiceSession) connectVoiceWebSocket(tok, dKey)
                             }, 250)
                         }
                         return
@@ -436,13 +595,16 @@ class GeminiLiveManager(private val context: Context) {
                                 if (isAiSpeaking.compareAndSet(false, true)) {
                                     mainHandler.post { voiceListener?.onAiSpeakingState(true) }
                                 }
-                                try { audioTrack?.write(pcm, 0, pcm.size) } catch (_: Throwable) {}
+                                enqueueAudio(pcm)
                             }
                         }
                     }
 
                     if (sc.optBoolean("turnComplete", false)) {
                         isAiSpeaking.set(false)
+                        // Reset pre-buffer flag cleanly for the next AI turn.
+                        turnPrebufferStarted.set(false)
+                        bufferedBytesForTurn = 0
                         mainHandler.post {
                             voiceListener?.onAiSpeakingState(false)
                             voiceListener?.onTurnComplete()
@@ -467,10 +629,11 @@ class GeminiLiveManager(private val context: Context) {
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (isStreamingVoiceSession && code != 1000 && !lastResumptionHandle.isNullOrBlank()) {
-                    val tok = activeToken
-                    if (!tok.isNullOrBlank()) {
+                    val tok = activeToken.orEmpty()
+                    val dKey = activeDirectKey
+                    if (tok.isNotBlank() || !dKey.isNullOrBlank()) {
                         mainHandler.postDelayed({
-                            if (isStreamingVoiceSession) connectVoiceWebSocket(tok)
+                            if (isStreamingVoiceSession) connectVoiceWebSocket(tok, dKey)
                         }, 300)
                         return
                     }
@@ -542,11 +705,13 @@ class GeminiLiveManager(private val context: Context) {
 
     fun interruptPlayback() {
         isAiSpeaking.set(false)
+        audioQueue.clear()
+        turnPrebufferStarted.set(false)
+        bufferedBytesForTurn = 0
         try {
             audioTrack?.let { tr ->
                 tr.pause()
                 tr.flush()
-                tr.play()
             }
         } catch (_: Throwable) {}
         mainHandler.post { voiceListener?.onAiSpeakingState(false) }
@@ -591,6 +756,7 @@ class GeminiLiveManager(private val context: Context) {
         isStreamingVoiceSession = false
         isAiSpeaking.set(false)
         stopMicStreaming()
+        stopBufferedPlaybackThread()
         try { activeWs?.close(1000, "Stopped") } catch (_: Throwable) {}
         activeWs = null
         try {
@@ -600,6 +766,7 @@ class GeminiLiveManager(private val context: Context) {
             audioTrack?.release()
         } catch (_: Throwable) {}
         audioTrack = null
+        restoreAudioRouting()
     }
 
     fun disconnect() {
