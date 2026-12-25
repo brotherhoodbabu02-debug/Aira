@@ -2,6 +2,8 @@ package com.teluguvoice.app
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Canvas
@@ -25,6 +27,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 
 /**
  * Stage 23: 100% Free Voice-Access Style Number Overlay + Deterministic List Row Tapping + Real Gesture Screen Control.
@@ -262,6 +265,22 @@ class AiraPointerService : AccessibilityService() {
                 if (ok && numbersShowing) scheduleNumberRefresh(900L)
                 ok to if (ok) "Pressed Enter/Search." else "Could not find Search/Enter key."
             }
+            "backspace", "delete", "delete_char", "del", "erase" -> {
+                val count = target.trim().toIntOrNull()?.coerceIn(1, 30) ?: 1
+                showStatusPill("Deleting...", Color.parseColor("#F87171"))
+                val ok = performBackspace(count)
+                ok to if (ok) "Deleted $count character(s)." else "Could not find text box or Backspace key."
+            }
+            "delete_word", "erase_word" -> {
+                showStatusPill("Deleting word...", Color.parseColor("#F87171"))
+                val ok = performDeleteWord()
+                ok to if (ok) "Deleted last word." else "Could not delete word."
+            }
+            "clear_text", "delete_all", "erase_all", "clear" -> {
+                showStatusPill("Clearing text...", Color.parseColor("#F87171"))
+                val ok = performClearText()
+                ok to if (ok) "Cleared text." else "Could not clear text."
+            }
             "take_photo", "shutter", "capture_photo" -> {
                 showStatusPill("Taking photo...", Color.parseColor("#34D399"))
                 // If camera is still launching from Aira, wait briefly so we never tap Aira's own UI.
@@ -315,6 +334,123 @@ class AiraPointerService : AccessibilityService() {
             "volume_mute", "mute" -> {
                 adjustSystemVolume(AudioManager.ADJUST_TOGGLE_MUTE)
                 true to "Toggled mute."
+            }
+            "append_text", "add_text" -> {
+                if (target.isBlank()) {
+                    false to "Tell me what text to add."
+                } else {
+                    showStatusPill("Typing...", Color.parseColor("#A78BFA"))
+                    val ok = performAppendText(target)
+                    ok to if (ok) "Added text." else "No text box found on screen."
+                }
+            }
+            "newline", "new_line", "next_line" -> {
+                val ok = performAppendText("\n", addSpaceIfNeeded = false)
+                ok to if (ok) "Added new line." else "No text box found on screen."
+            }
+            "select_all" -> {
+                val ok = performSelectAll()
+                ok to if (ok) "Selected all text." else "No text box found to select."
+            }
+            "copy_text", "copy" -> {
+                showStatusPill("Copying...", Color.parseColor("#60A5FA"))
+                val ok = performCopyText()
+                ok to if (ok) "Copied to clipboard." else "Nothing found to copy."
+            }
+            "paste_text", "paste" -> {
+                showStatusPill("Pasting...", Color.parseColor("#A78BFA"))
+                val ok = performPasteText()
+                ok to if (ok) "Pasted from clipboard." else "Clipboard is empty or no text box found."
+            }
+            "hide_keyboard", "close_keyboard", "dismiss_keyboard" -> {
+                val ok = performHideKeyboard()
+                ok to if (ok) "Closed keyboard." else "Keyboard is already closed."
+            }
+            "screenshot", "take_screenshot" -> {
+                showStatusPill("Screenshot...", Color.parseColor("#34D399"))
+                val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    hideStatusPill()
+                    try { Thread.sleep(140L) } catch (_: InterruptedException) {}
+                    performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+                } else {
+                    false
+                }
+                ok to if (ok) "Screenshot taken." else "Screenshot requires Android 9 or higher."
+            }
+            "notifications", "open_notifications", "notification_shade" -> {
+                val ok = performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+                ok to if (ok) "Opened notifications." else "Could not open notifications."
+            }
+            "quick_settings", "control_center", "quick_panel" -> {
+                val ok = performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+                ok to if (ok) "Opened quick settings." else "Could not open quick settings."
+            }
+            "lock_screen", "lock_phone", "screen_off" -> {
+                val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    hideStatusPill()
+                    performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+                } else {
+                    false
+                }
+                ok to if (ok) "Locked screen." else "Lock screen requires Android 9 or higher."
+            }
+            "power_dialog", "power_menu" -> {
+                val ok = performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+                ok to if (ok) "Opened power menu." else "Could not open power menu."
+            }
+            "split_screen" -> {
+                val ok = performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
+                ok to if (ok) "Toggled split screen." else "Split screen not available here."
+            }
+            "long_press", "press_and_hold", "hold" -> {
+                showStatusPill("Holding...", Color.parseColor("#60A5FA"))
+                performLongPressTarget(target)
+            }
+            "double_tap", "double_click" -> {
+                showStatusPill("Double tapping...", Color.parseColor("#F472B6"))
+                performDoubleTapTarget(target)
+            }
+            "zoom_in", "pinch_out" -> {
+                showStatusPill("Zooming in...", Color.parseColor("#38BDF8"))
+                val ok = performPinchZoom(zoomIn = true)
+                ok to if (ok) "Zoomed in." else "Zoom failed."
+            }
+            "zoom_out", "pinch_in" -> {
+                showStatusPill("Zooming out...", Color.parseColor("#38BDF8"))
+                val ok = performPinchZoom(zoomIn = false)
+                ok to if (ok) "Zoomed out." else "Zoom failed."
+            }
+            "scroll_top", "go_top", "scroll_to_top" -> {
+                showStatusPill("Scrolling top...", Color.parseColor("#38BDF8"))
+                repeat(4) {
+                    performSwipe("up")
+                    try { Thread.sleep(160L) } catch (_: InterruptedException) {}
+                }
+                true to "Scrolled to top."
+            }
+            "scroll_bottom", "go_bottom", "scroll_to_bottom" -> {
+                showStatusPill("Scrolling bottom...", Color.parseColor("#38BDF8"))
+                repeat(4) {
+                    performSwipe("down")
+                    try { Thread.sleep(160L) } catch (_: InterruptedException) {}
+                }
+                true to "Scrolled to bottom."
+            }
+            "open_settings", "settings_panel" -> {
+                val ok = openSystemSettingsPage(target)
+                ok to if (ok) "Opened settings." else "Could not open that settings page."
+            }
+            "ringer_silent", "silent_mode" -> {
+                val ok = setRingerModeSafe(AudioManager.RINGER_MODE_SILENT)
+                ok to if (ok) "Phone set to silent." else "Opened sound settings for silent mode."
+            }
+            "ringer_vibrate", "vibrate_mode" -> {
+                val ok = setRingerModeSafe(AudioManager.RINGER_MODE_VIBRATE)
+                ok to if (ok) "Phone set to vibrate." else "Opened sound settings for vibrate mode."
+            }
+            "ringer_normal", "ring_mode", "unmute_ringer" -> {
+                val ok = setRingerModeSafe(AudioManager.RINGER_MODE_NORMAL)
+                ok to if (ok) "Ringer set to normal." else "Opened sound settings."
             }
             else -> false to "Unknown screen action."
         }
@@ -890,6 +1026,319 @@ class AiraPointerService : AccessibilityService() {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
         return targetNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
+
+    private fun findActiveEditableNode(): AccessibilityNodeInfo? {
+        val root = getActiveAppRoot() ?: return null
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused != null && !focused.isPassword && (focused.isEditable || focused.className?.toString()?.contains("EditText", true) == true)) {
+            return focused
+        }
+        return findEditableNode(root)
+    }
+
+    private fun readEditableText(node: AccessibilityNodeInfo): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) {
+            return ""
+        }
+        return node.text?.toString()
+    }
+
+    private fun setNodeTextAndCursorEnd(node: AccessibilityNodeInfo, newText: String, cursorPos: Int = newText.length): Boolean {
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, newText)
+        }
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (ok) {
+            val safePos = cursorPos.coerceIn(0, newText.length)
+            val selArgs = Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, safePos)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, safePos)
+            }
+            node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+        }
+        return ok
+    }
+
+    private fun tapSoftKeyboardBackspace(times: Int): Boolean {
+        return try {
+            val allWindows = windows ?: return false
+            val imeWin = allWindows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } ?: return false
+            val imeRoot = imeWin.root ?: return false
+            val hints = listOf("backspace", "delete", "del", "erase", "remove", "clear")
+            var targetKey: AccessibilityNodeInfo? = null
+            val stack = ArrayDeque<AccessibilityNodeInfo>()
+            stack.addLast(imeRoot)
+            var visited = 0
+            while (stack.isNotEmpty() && visited < 180) {
+                val n = stack.removeLast()
+                visited++
+                val desc = n.contentDescription?.toString().orEmpty().lowercase()
+                val txt = n.text?.toString().orEmpty().lowercase()
+                val vid = n.viewIdResourceName?.lowercase().orEmpty()
+                val isMatch = hints.any { h -> desc.contains(h) || txt == h || vid.contains(h) }
+                if (isMatch && (n.isClickable || n.parent?.isClickable == true)) {
+                    targetKey = if (n.isClickable) n else n.parent
+                    break
+                }
+                for (i in n.childCount - 1 downTo 0) {
+                    val ch = n.getChild(i)
+                    if (ch != null) stack.addLast(ch)
+                }
+            }
+            if (targetKey == null) return false
+            var anyOk = false
+            repeat(times.coerceIn(1, 20)) {
+                val r = Rect()
+                targetKey.getBoundsInScreen(r)
+                val tapped = if (r.width() > 6 && r.height() > 6) {
+                    performFirmTap(r.exactCenterX(), r.exactCenterY(), 75L)
+                } else {
+                    targetKey.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
+                if (tapped) anyOk = true
+                if (times > 1) {
+                    try { Thread.sleep(65L) } catch (_: InterruptedException) {}
+                }
+            }
+            anyOk
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun performBackspace(count: Int = 1): Boolean {
+        val node = findActiveEditableNode()
+        if (node != null && !node.isPassword) {
+            val current = readEditableText(node)
+            if (current != null && current.isNotEmpty()) {
+                val selStart = node.textSelectionStart
+                val selEnd = node.textSelectionEnd
+                val (newText, newCursor) = if (selStart >= 0 && selEnd > selStart && selEnd <= current.length) {
+                    current.removeRange(selStart, selEnd) to selStart
+                } else if (selStart > 0 && selStart <= current.length) {
+                    val cutFrom = (selStart - count).coerceAtLeast(0)
+                    current.removeRange(cutFrom, selStart) to cutFrom
+                } else {
+                    val keep = (current.length - count).coerceAtLeast(0)
+                    current.substring(0, keep) to keep
+                }
+                if (setNodeTextAndCursorEnd(node, newText, newCursor)) {
+                    return true
+                }
+            }
+        }
+        // Fallback: directly tap the Backspace key on the soft keyboard (works in WebViews / custom inputs)
+        return tapSoftKeyboardBackspace(count)
+    }
+
+    private fun performDeleteWord(): Boolean {
+        val node = findActiveEditableNode()
+        if (node != null && !node.isPassword) {
+            val current = readEditableText(node)
+            if (!current.isNullOrEmpty()) {
+                val trimmed = current.trimEnd()
+                val lastSpace = trimmed.lastIndexOfAny(charArrayOf(' ', '\n', '\t'))
+                val newText = if (lastSpace >= 0) trimmed.substring(0, lastSpace + 1) else ""
+                if (setNodeTextAndCursorEnd(node, newText, newText.length)) {
+                    return true
+                }
+            }
+        }
+        return tapSoftKeyboardBackspace(1)
+    }
+
+    private fun performClearText(): Boolean {
+        val node = findActiveEditableNode()
+        if (node != null && !node.isPassword) {
+            if (setNodeTextAndCursorEnd(node, "", 0)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun performAppendText(extra: String, addSpaceIfNeeded: Boolean = true): Boolean {
+        val node = findActiveEditableNode() ?: return false
+        if (node.isPassword) return false
+        val current = readEditableText(node).orEmpty()
+        val combined = when {
+            current.isEmpty() -> extra
+            !addSpaceIfNeeded -> current + extra
+            current.endsWith(" ") || current.endsWith("\n") || extra.startsWith(" ") -> current + extra
+            else -> "$current $extra"
+        }
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        return setNodeTextAndCursorEnd(node, combined, combined.length)
+    }
+
+    private fun performSelectAll(): Boolean {
+        val node = findActiveEditableNode() ?: return false
+        if (node.isPassword) return false
+        val current = readEditableText(node).orEmpty()
+        val args = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, current.length)
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+    }
+
+    private fun performCopyText(): Boolean {
+        val node = findActiveEditableNode()
+        if (node != null && !node.isPassword) {
+            if (node.performAction(AccessibilityNodeInfo.ACTION_COPY)) return true
+            val current = readEditableText(node).orEmpty()
+            if (current.isNotEmpty()) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Aira", current))
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun performPasteText(): Boolean {
+        val node = findActiveEditableNode() ?: return false
+        if (node.isPassword) return false
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        if (node.performAction(AccessibilityNodeInfo.ACTION_PASTE)) return true
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clipText = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if (clipText.isEmpty()) return false
+        return performAppendText(clipText, addSpaceIfNeeded = false)
+    }
+
+    private fun performHideKeyboard(): Boolean {
+        val hasIme = try {
+            windows?.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } == true
+        } catch (_: Exception) {
+            false
+        }
+        if (hasIme) {
+            return performGlobalAction(GLOBAL_ACTION_BACK)
+        }
+        return false
+    }
+
+    private fun resolveTargetCenter(rawTarget: String): Pair<AccessibilityNodeInfo?, Pair<Float, Float>?> {
+        val clean = rawTarget.trim()
+        if (clean.isEmpty()) {
+            val dm = resources.displayMetrics
+            return null to (dm.widthPixels * 0.5f to dm.heightPixels * 0.48f)
+        }
+        val numId = Regex("^\\d+$").find(clean)?.value?.toIntOrNull()
+        if (numId != null) {
+            val elem = lastUiMap.firstOrNull { it.id == numId }
+            if (elem != null) {
+                val hit = findClickableNodeAt(getActiveAppRoot(), elem.rect.centerX(), elem.rect.centerY())
+                return hit to (elem.rect.exactCenterX() to elem.rect.exactCenterY())
+            }
+        }
+        val node = findBestNode(getActiveAppRoot(), clean) ?: return null to null
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        return node to (r.exactCenterX() to r.exactCenterY())
+    }
+
+    private fun performLongPressTarget(rawTarget: String): Pair<Boolean, String> {
+        val lower = rawTarget.trim().lowercase()
+        if (DANGEROUS_TAP_WORDS.any { lower.contains(it) }) {
+            return false to "For safety, please press '$rawTarget' yourself."
+        }
+        val (node, coords) = resolveTargetCenter(rawTarget)
+        if (node != null && node.isLongClickable) {
+            if (node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+                return true to "Long pressed."
+            }
+        }
+        val pt = coords ?: return false to "Could not find '$rawTarget' to long press."
+        val ok = performFirmTap(pt.first, pt.second, 680L)
+        return ok to if (ok) "Long pressed." else "Long press failed."
+    }
+
+    private fun performDoubleTapTarget(rawTarget: String): Pair<Boolean, String> {
+        val lower = rawTarget.trim().lowercase()
+        if (DANGEROUS_TAP_WORDS.any { lower.contains(it) }) {
+            return false to "For safety, please tap '$rawTarget' yourself."
+        }
+        val (_, coords) = resolveTargetCenter(rawTarget)
+        val pt = coords ?: return false to "Could not find '$rawTarget' to double tap."
+        val ok1 = performFirmTap(pt.first, pt.second, 55L)
+        try { Thread.sleep(95L) } catch (_: InterruptedException) {}
+        val ok2 = performFirmTap(pt.first, pt.second, 55L)
+        val ok = ok1 && ok2
+        return ok to if (ok) "Double tapped." else "Double tap failed."
+    }
+
+    private fun performPinchZoom(zoomIn: Boolean): Boolean {
+        val dm = resources.displayMetrics
+        val cx = dm.widthPixels * 0.5f
+        val cy = dm.heightPixels * 0.48f
+        val near = dm.widthPixels * 0.08f
+        val far = dm.widthPixels * 0.30f
+        val startOffset = if (zoomIn) near else far
+        val endOffset = if (zoomIn) far else near
+
+        val p1 = Path().apply {
+            moveTo(cx - startOffset, cy - startOffset * 0.5f)
+            lineTo(cx - endOffset, cy - endOffset * 0.5f)
+        }
+        val p2 = Path().apply {
+            moveTo(cx + startOffset, cy + startOffset * 0.5f)
+            lineTo(cx + endOffset, cy + endOffset * 0.5f)
+        }
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p1, 0L, 280L))
+            .addStroke(GestureDescription.StrokeDescription(p2, 0L, 280L))
+            .build()
+        mainHandler.post { dispatchGesture(gesture, null, mainHandler) }
+        return true
+    }
+
+    private fun openSystemSettingsPage(rawKind: String): Boolean {
+        val k = rawKind.trim().lowercase()
+        val action = when {
+            k.contains("wifi") || k.contains("wi-fi") || k.contains("internet") ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_INTERNET_CONNECTIVITY else Settings.ACTION_WIFI_SETTINGS
+            k.contains("bluetooth") -> Settings.ACTION_BLUETOOTH_SETTINGS
+            k.contains("bright") || k.contains("display") || k.contains("screen") -> Settings.ACTION_DISPLAY_SETTINGS
+            k.contains("sound") || k.contains("volume") || k.contains("ring") ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) Settings.Panel.ACTION_VOLUME else Settings.ACTION_SOUND_SETTINGS
+            k.contains("battery") -> Settings.ACTION_BATTERY_SAVER_SETTINGS
+            k.contains("airplane") || k.contains("flight") -> Settings.ACTION_AIRPLANE_MODE_SETTINGS
+            k.contains("location") || k.contains("gps") -> Settings.ACTION_LOCATION_SOURCE_SETTINGS
+            k.contains("data") || k.contains("sim") || k.contains("network") -> Settings.ACTION_DATA_ROAMING_SETTINGS
+            k.contains("hotspot") || k.contains("tether") -> Settings.ACTION_WIRELESS_SETTINGS
+            k.contains("app") -> Settings.ACTION_APPLICATION_SETTINGS
+            else -> Settings.ACTION_SETTINGS
+        }
+        return try {
+            val intent = Intent(action).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            startActivity(intent)
+            true
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_SETTINGS).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                startActivity(fallback)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    private fun setRingerModeSafe(mode: Int): Boolean {
+        return try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.ringerMode = mode
+            true
+        } catch (_: SecurityException) {
+            openSystemSettingsPage("sound")
+            false
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun findEditableNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
