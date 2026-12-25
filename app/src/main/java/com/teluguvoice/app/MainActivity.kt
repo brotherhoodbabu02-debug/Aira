@@ -1624,6 +1624,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             lower in listOf("notifications", "open notifications", "show notifications", "నోటిఫికేషన్లు") -> "notifications" to ""
                             lower in listOf("quick settings", "control center", "క్విక్ సెట్టింగ్స్") -> "quick_settings" to ""
                             lower in listOf("lock phone", "lock screen", "lock my phone", "ఫోన్ లాక్ చేయి", "లాక్ చేయి") -> "lock_screen" to ""
+                            lower in listOf("close app", "close this app", "close it", "exit app", "app close chey", "యాప్ మూసేయి", "మూసేయి") -> "close_app" to ""
                             lower in listOf("split screen", "స్ప్లిట్ స్క్రీన్") -> "split_screen" to ""
                             lower in listOf("double tap", "like post", "like this", "లైక్ కొట్టు") -> "double_tap" to ""
                             lower in listOf("zoom in", "జూమ్ ఇన్") -> "zoom_in" to ""
@@ -1651,6 +1652,101 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                     fastSvc.executeAction(fastAct.first, fastAct.second)
                                 }.start()
                                 AiraSafety.logActivity("FastPath: ${fastAct.first}")
+                            }
+                        }
+                    }
+
+                    // Stage 32 SpaceJump-style Zero-LLM Fast-Path (~25ms) for plain "Open <App>" & "Search <Query> on <App>"
+                    // (English + Telugu/Tenglish). Complex multi-step sentences flow straight to Gemini Live!
+                    if (fastSvc != null && lower.length in 5..64) {
+                        val multiStepGuards = listOf(
+                            " and ", " then ", " after ", " send ", " message ", " call ", " tell ",
+                            " book ", " buy ", " pay ", " order ", " tarvata ", " pampu ", " తర్వాత ", " పంపు "
+                        )
+                        val paddedLower = " $lower "
+                        val isSingleSimpleGoal = multiStepGuards.none { paddedLower.contains(it) }
+                        if (isSingleSimpleGoal) {
+                            val blockedApps = listOf("phonepe", "gpay", "paytm", "bhim", "tez", "play store", "vending", "bank", "upi")
+                            // 1) Plain "open <app>" / "<app> open chey" / "<app> ఓపెన్ చేయి" (zero regex pipes)
+                            var cleanedCmd = lower
+                            for (pfx in listOf("please ", "hey aira ", "aira ", "ok ", "okay ")) {
+                                if (cleanedCmd.startsWith(pfx)) cleanedCmd = cleanedCmd.removePrefix(pfx).trim()
+                            }
+                            val openPrefixes = listOf("open ", "launch ", "start ")
+                            val openSuffixes = listOf(" open chey", " open cheyyi", " open cheyandi", " teruvu", " teravandi", " ఓపెన్ చేయి", " ఓపెన్ చెయ్యి")
+                            val fastOpenApp: String? = run {
+                                val byPfx = openPrefixes.firstOrNull { cleanedCmd.startsWith(it) }?.let { cleanedCmd.removePrefix(it).trim() }
+                                val bySfx = if (byPfx == null) openSuffixes.firstOrNull { cleanedCmd.endsWith(it) }?.let { cleanedCmd.removeSuffix(it).trim() } else null
+                                val candidate = (byPfx ?: bySfx)?.removeSuffix(" app")?.trim()
+                                if (candidate != null && candidate.length in 2..24 && candidate.split(" ").size <= 3) candidate else null
+                            }
+
+                            // 2) Plain "search <query> on/in <app>" or "<app> lo <query> search chey"
+                            val fastSearchPair: Pair<String, String>? = if (fastOpenApp == null) {
+                                var found: Pair<String, String>? = null
+                                val searchPrefixes = listOf("search for ", "search ", "find ")
+                                val matchedPfx = searchPrefixes.firstOrNull { cleanedCmd.startsWith(it) }
+                                if (matchedPfx != null) {
+                                    val rest = cleanedCmd.removePrefix(matchedPfx).trim()
+                                    val sep = listOf(" on ", " in ").firstOrNull { rest.contains(it) }
+                                    if (sep != null) {
+                                        val idx = rest.lastIndexOf(sep)
+                                        val q = rest.substring(0, idx).trim()
+                                        val a = rest.substring(idx + sep.length).removeSuffix(" app").trim()
+                                        if (q.length in 2..34 && a.length in 2..20 && a.split(" ").size <= 2) {
+                                            found = a to q
+                                        }
+                                    }
+                                } else {
+                                    val teSearchSfx = listOf(" search chey", " search cheyyi", " search cheyandi", " vetuku", " సెర్చ్ చేయి", " సెర్చ్ చెయ్యి")
+                                    val matchedSfx = teSearchSfx.firstOrNull { cleanedCmd.endsWith(it) }
+                                    if (matchedSfx != null) {
+                                        val body = cleanedCmd.removeSuffix(matchedSfx).trim()
+                                        val loSep = listOf(" lo ", " లో ").firstOrNull { body.contains(it) }
+                                        if (loSep != null) {
+                                            val idx = body.indexOf(loSep)
+                                            val a = body.substring(0, idx).trim()
+                                            val q = body.substring(idx + loSep.length).trim()
+                                            if (a.length in 2..20 && q.length in 2..34 && a.split(" ").size <= 2) {
+                                                found = a to q
+                                            }
+                                        }
+                                    }
+                                }
+                                found
+                            } else null
+
+                            val notRealApp = setOf("this", "that", "it", "here", "the", "photo", "notifications", "settings", "wifi", "bluetooth")
+                            if (fastOpenApp != null && fastOpenApp !in notRealApp && blockedApps.none { fastOpenApp.contains(it) }) {
+                                val nowF = System.currentTimeMillis()
+                                val key = "open_app:$fastOpenApp"
+                                if (key != lastLiveToolKey || (nowF - lastLiveToolTimeMs) > 2500L) {
+                                    lastLiveToolKey = key
+                                    lastLiveToolTimeMs = nowF
+                                    Thread {
+                                        val (opened, _) = openAppSafely(context, fastOpenApp, safeModeEnabled) { }
+                                        if (opened) {
+                                            fastSvc.showStatusPill("Opened $fastOpenApp", android.graphics.Color.parseColor("#34D399"))
+                                            AiraSafety.logActivity("FastPath Open: $fastOpenApp")
+                                        }
+                                    }.start()
+                                }
+                            } else if (fastSearchPair != null && fastSearchPair.first !in notRealApp && blockedApps.none { fastSearchPair.first.contains(it) }) {
+                                val (appTarget, queryText) = fastSearchPair
+                                val nowF = System.currentTimeMillis()
+                                val key = "fast_search:$appTarget:$queryText"
+                                if (key != lastLiveToolKey || (nowF - lastLiveToolTimeMs) > 2500L) {
+                                    lastLiveToolKey = key
+                                    lastLiveToolTimeMs = nowF
+                                    Thread {
+                                        val (opened, _) = openAppSafely(context, appTarget, safeModeEnabled) { }
+                                        if (opened) {
+                                            try { Thread.sleep(650L) } catch (_: InterruptedException) {}
+                                            fastSvc.executeAction("type_and_enter", queryText)
+                                            AiraSafety.logActivity("FastPath Search: $appTarget -> $queryText")
+                                        }
+                                    }.start()
+                                }
                             }
                         }
                     }
