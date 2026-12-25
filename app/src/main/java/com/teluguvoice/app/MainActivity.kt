@@ -228,7 +228,7 @@ private fun buildLiveToolsJson(): JSONArray {
         )
         put(JSONObject()
             .put("name", "screen_action")
-            .put("description", "Full on-device Android screen agent (0 extra cost): read_screen (returns numbered UI map of EVERY clickable BTN/INPUT/ROW/TOGGLE plus visible text on ANY app, even newly installed apps); tap_element (target='<id>' from read_screen); tap_item (target='1'/'2'/'3' for 1st/2nd/3rd list row or grid card); tap (button/search bar label); type (exact Telugu Unicode or English); press_enter (submit search/enter after typing); backspace (delete 1 or target='<count>' chars on keyboard/text box); delete_word (remove last word); clear_text (delete all text in active input box); append_text (add text without erasing existing text); newline; select_all; copy_text; paste_text; hide_keyboard; screenshot; notifications; quick_settings; lock_screen; split_screen; power_dialog; long_press (target label/ID); double_tap (like post or zoom); zoom_in; zoom_out; scroll_top; scroll_bottom; open_settings (target='wifi'/'bluetooth'/'brightness'/'sound'/'battery'/'hotspot'/'airplane'/'location'); ringer_silent; ringer_vibrate; ringer_normal; take_photo (camera shutter); switch_camera (selfie/front or rear camera); open_last_photo (view latest photo taken in camera); media_pause; media_play; media_next; media_prev; volume_up; volume_down; volume_mute (instant control for Spotify, YouTube Music, YouTube, etc.); scroll_down/up/left/right; show_numbers; hide_numbers; tap_number; back; home; recents; hide_pill. Banking/UPI/payment screens are blocked.")
+            .put("description", "Full on-device Android screen agent (0 extra cost): read_screen (returns numbered UI map of EVERY clickable BTN/INPUT/ROW/TOGGLE plus visible text on ANY app, even newly installed apps); tap_element (target='<id>' from read_screen); tap_item (target='1'/'2'/'3' for 1st/2nd/3rd list row or grid card); tap (button/search bar label); type (exact Telugu Unicode or English); type_and_enter (1-step turbo combo: taps search bar, types query, and submits Enter in one call); press_enter (submit search/enter after typing); backspace (delete 1 or target='<count>' chars on keyboard/text box); delete_word (remove last word); clear_text (delete all text in active input box); append_text (add text without erasing existing text); newline; select_all; copy_text; paste_text; hide_keyboard; screenshot; notifications; quick_settings; lock_screen; split_screen; power_dialog; long_press (target label/ID); double_tap (like post or zoom); zoom_in; zoom_out; scroll_top; scroll_bottom; open_settings (target='wifi'/'bluetooth'/'brightness'/'sound'/'battery'/'hotspot'/'airplane'/'location'); ringer_silent; ringer_vibrate; ringer_normal; take_photo (camera shutter); switch_camera (selfie/front or rear camera); open_last_photo (view latest photo taken in camera); media_pause; media_play; media_next; media_prev; volume_up; volume_down; volume_mute (instant control for Spotify, YouTube Music, YouTube, etc.); scroll_down/up/left/right; show_numbers; hide_numbers; tap_number; back; home; recents; hide_pill. Banking/UPI/payment screens are blocked.")
             .put("parameters", JSONObject()
                 .put("type", "OBJECT")
                 .put("properties", JSONObject()
@@ -1299,15 +1299,18 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 }
                 val (opened, msg) = openAppSafely(context, appName, safeModeEnabled) { }
                 if (opened) {
-                    AiraPointerService.instance?.showStatusPill("Opened $appName", android.graphics.Color.parseColor("#34D399"))
-                    liveManager.sendToolResponse(
-                        callId,
-                        name,
-                        JSONObject()
+                    val svcNow = AiraPointerService.instance
+                    svcNow?.showStatusPill("Opened $appName", android.graphics.Color.parseColor("#34D399"))
+                    Thread {
+                        val snap = svcNow?.captureQuickScreenSnapshot(settleMs = 340L, maxChars = 1400).orEmpty()
+                        val resp = JSONObject()
                             .put("status", "ok")
                             .put("message", msg)
-                            .put("instruction", "Action succeeded silently. Do NOT repeat or narrate 'Opened $appName' out loud. Continue with the next tool step if requested, or stay quiet / say at most 1 casual word like 'Done' or 'Got it'.")
-                    )
+                        if (snap.isNotEmpty()) {
+                            resp.put("screen_map", snap)
+                        }
+                        liveManager.sendToolResponse(callId, name, resp)
+                    }.start()
                 } else {
                     liveManager.sendToolResponse(
                         callId,
@@ -1489,32 +1492,43 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         "switch_camera", "selfie_camera", "front_camera", "flip_camera" -> svc.showStatusPill("Switching camera...", android.graphics.Color.parseColor("#60A5FA"))
                         "open_last_photo", "open_photo", "view_photo", "latest_photo" -> svc.showStatusPill("Opening photo...", android.graphics.Color.parseColor("#34D399"))
                     }
-                    val (ok, replyMsg) = svc.executeAction(action, target)
-                    if (ok) {
-                        AiraSafety.logActivity("Pointer: $action $target".trim())
-                        if (actLow != "read_screen" && actLow != "read" && actLow != "scan_screen" && actLow != "screen_text") {
-                            svc.showStatusPill("Done", android.graphics.Color.parseColor("#34D399"))
+                    Thread {
+                        val (ok, replyMsg) = svc.executeAction(action, target)
+                        if (ok) {
+                            AiraSafety.logActivity("Pointer: $action $target".trim())
+                            if (actLow != "read_screen" && actLow != "read" && actLow != "scan_screen" && actLow != "screen_text") {
+                                svc.showStatusPill("Done", android.graphics.Color.parseColor("#34D399"))
+                            }
+                        } else {
+                            AiraSafety.logActivity("Pointer FAIL ($action): $replyMsg")
+                            val isSafetyPause = replyMsg.contains("safety", ignoreCase = true) || replyMsg.contains("blocked", ignoreCase = true)
+                            if (isSafetyPause) {
+                                svc.showStatusPill("Your turn", android.graphics.Color.parseColor("#F59E0B"))
+                            }
                         }
-                    } else {
-                        AiraSafety.logActivity("Pointer FAIL ($action): $replyMsg")
-                        val isSafetyPause = replyMsg.contains("safety", ignoreCase = true) || replyMsg.contains("blocked", ignoreCase = true)
-                        if (isSafetyPause) {
-                            svc.showStatusPill("Your turn", android.graphics.Color.parseColor("#F59E0B"))
+                        val respObj = JSONObject()
+                            .put("status", if (ok) "ok" else "failed")
+                        if (actLow == "read_screen" || actLow == "read" || actLow == "scan_screen" || actLow == "screen_text") {
+                            respObj.put("screen_text", replyMsg)
+                        } else if (ok) {
+                            respObj.put("result", replyMsg)
+                            val needsAutoSnap = actLow in setOf(
+                                "tap", "tap_element", "tap_id", "click_id", "tap_item", "tap_number",
+                                "press_enter", "enter", "submit", "type_and_enter", "search_for", "search_query",
+                                "scroll_down", "scroll_up", "scroll_left", "scroll_right", "back"
+                            )
+                            if (needsAutoSnap) {
+                                val snap = svc.captureQuickScreenSnapshot(settleMs = 200L, maxChars = 1400)
+                                if (snap.isNotEmpty()) {
+                                    respObj.put("screen_map", snap)
+                                }
+                            }
+                        } else {
+                            respObj.put("result", replyMsg)
+                            respObj.put("instruction", "Briefly tell the user this step failed: '$replyMsg'")
                         }
-                    }
-                    val respObj = JSONObject()
-                        .put("status", if (ok) "ok" else "failed")
-                    if (actLow == "read_screen" || actLow == "read" || actLow == "scan_screen" || actLow == "screen_text") {
-                        respObj.put("screen_text", replyMsg)
-                        respObj.put("instruction", "Use screen_text to answer the user accurately in English (or Telugu only if requested), e.g., recommend the best option or cheapest ride with exact price/rating.")
-                    } else if (ok) {
-                        respObj.put("result", replyMsg)
-                        respObj.put("instruction", "Action succeeded silently. Do NOT repeat or narrate what you just tapped, typed, scrolled, or pressed. Continue immediately with the next tool step if requested; otherwise stay quiet or say at most 1 casual word like 'Done' or 'There'.")
-                    } else {
-                        respObj.put("result", replyMsg)
-                        respObj.put("instruction", "Tell the user honestly and briefly that this step could not be completed: '$replyMsg'")
-                    }
-                    liveManager.sendToolResponse(callId, name, respObj)
+                        liveManager.sendToolResponse(callId, name, respObj)
+                    }.start()
                 }
             }
             else -> {
