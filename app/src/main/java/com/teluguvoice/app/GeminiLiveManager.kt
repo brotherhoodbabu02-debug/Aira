@@ -185,7 +185,7 @@ class GeminiLiveManager(private val context: Context) {
 
         playbackThread = Thread {
             // ~180ms jitter pre-buffer (24000 Hz * 2 bytes * 0.18s = 8640 bytes)
-            val prebufferThresholdBytes = 5280
+            val prebufferThresholdBytes = 3840
             val pendingList = ArrayList<ByteArray>()
             try {
                 while (playbackRunning.get()) {
@@ -518,6 +518,15 @@ class GeminiLiveManager(private val context: Context) {
                             "parts", JSONArray().put(JSONObject().put("text", buildDirectSystemPrompt()))
                         ))
                     }
+                    put("realtimeInputConfig", JSONObject().apply {
+                        put("automaticActivityDetection", JSONObject().apply {
+                            put("disabled", false)
+                            put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                            put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                            put("prefixPaddingMs", 80)
+                            put("silenceDurationMs", 380)
+                        })
+                    })
                     put("inputAudioTranscription", JSONObject())
                     put("outputAudioTranscription", JSONObject())
                     put("contextWindowCompression", JSONObject().apply {
@@ -669,7 +678,7 @@ class GeminiLiveManager(private val context: Context) {
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        val chunkBytes = 3200
+        val chunkBytes = 1920
         val rec = AudioRecord(
             MediaRecorder.AudioSource.VOICE_COMMUNICATION,
             sampleRate,
