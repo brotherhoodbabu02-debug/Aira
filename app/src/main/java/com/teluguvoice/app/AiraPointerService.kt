@@ -205,6 +205,15 @@ class AiraPointerService : AccessibilityService() {
                     ok to if (ok) "Typed '$target'." else "No text box found on screen."
                 }
             }
+            "type_and_enter", "search_for", "search_query" -> {
+                if (target.isBlank()) {
+                    false to "Tell me what to search."
+                } else {
+                    showStatusPill("Searching...", Color.parseColor("#34D399"))
+                    val ok = performTypeAndEnter(target)
+                    ok to if (ok) "Searched '$target'." else "Could not find search box."
+                }
+            }
             "tap" -> {
                 val cleanTarget = target.trim()
                 if (cleanTarget.isEmpty()) {
@@ -1544,6 +1553,48 @@ class AiraPointerService : AccessibilityService() {
         }
         if (ok && numbersShowing) scheduleNumberRefresh(900L)
         return ok to if (ok) "Tapped #$id (${elem.label.take(30)})." else "Could not tap #$id."
+    }
+
+    fun captureQuickScreenSnapshot(settleMs: Long = 200L, maxChars: Int = 1400): String {
+        return try {
+            if (settleMs > 0L) {
+                try { Thread.sleep(settleMs) } catch (_: InterruptedException) {}
+            }
+            if (isCurrentAppBlocked()) return ""
+            val txt = readScreenText(getActiveAppRoot())
+            if (txt.length > maxChars) txt.take(maxChars) else txt
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun performTypeAndEnter(query: String): Boolean {
+        val root = getActiveAppRoot() ?: return false
+        var editable = findActiveEditableNode()
+        if (editable == null) {
+            val searchNode = findSearchTarget(root)
+            if (searchNode != null) {
+                if (!clickNodeOrParent(searchNode)) {
+                    val r = Rect()
+                    searchNode.getBoundsInScreen(r)
+                    if (r.width() > 6 && r.height() > 6) {
+                        performTap(r.exactCenterX(), r.exactCenterY())
+                    }
+                }
+                try { Thread.sleep(260L) } catch (_: InterruptedException) {}
+                editable = findActiveEditableNode()
+            }
+        }
+        val typed = if (editable != null && !editable.isPassword) {
+            editable.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            setNodeTextAndCursorEnd(editable, query, query.length)
+        } else {
+            typeIntoFocusedField(query)
+        }
+        if (!typed) return false
+        try { Thread.sleep(90L) } catch (_: InterruptedException) {}
+        pressEnterOrSearch()
+        return true
     }
 
     private fun readScreenText(root: AccessibilityNodeInfo?): String {
