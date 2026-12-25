@@ -369,6 +369,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     var showSosSetupDialog by remember { mutableStateOf(false) }
 
     var textInput by remember { mutableStateOf("") }
+    var showTypeBar by remember { mutableStateOf(false) }
     var feedbackInput by remember { mutableStateOf("") }
     var sosNumbersInput by remember {
         mutableStateOf(AiraSafety.getSosNumbers(context).joinToString(", "))
@@ -2346,12 +2347,21 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFFAF8F5))
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFFFDF9F6),
+                        Color(0xFFFAF2EE),
+                        Color(0xFFF6ECE8)
+                    )
+                )
+            )
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 24.dp, vertical = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        // Minimal translucent top bar (Menu & Settings quietly tucked in corners)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2363,59 +2373,11 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     showMenuDialog = true
                 },
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(Color.White)
-                    .border(1.dp, Color(0xFFE7E2DA), CircleShape)
+                    .background(Color(0x66FFFFFF))
             ) {
-                Icon(Icons.Default.Menu, contentDescription = "Menu", tint = Color(0xFF1C1917))
-            }
-
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.clickable {
-                    titleTapCount++
-                    if (titleTapCount >= 5) {
-                        titleTapCount = 0
-                        showVoiceTestScreen = true
-                    }
-                }
-            ) {
-                Text("Aira", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1C1917))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val inFallback = UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = realVoiceEnabled)
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    isMuted -> Color(0xFFF59E0B)
-                                    inFallback -> Color(0xFFF59E0B)
-                                    liveVoiceActive -> Color(0xFF16A34A)
-                                    alwaysListeningEnabled -> Color(0xFF16A34A)
-                                    handsFreeActive -> Color(0xFF16A34A)
-                                    safeModeEnabled -> Color(0xFF3B82F6)
-                                    else -> Color(0xFFA8A29E)
-                                }
-                            )
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = when {
-                            isMuted -> "Muted"
-                            liveVoiceActive -> "$selectedVoiceName Live Call"
-                            alwaysListeningEnabled -> "Hey Aira ON"
-                            isListening -> "Mic ON"
-                            inFallback -> "Soft Voice Backup"
-                            handsFreeActive -> "Hands-Free"
-                            safeModeEnabled -> "Kids Mode ON"
-                            else -> "$selectedVoiceName Live"
-                        },
-                        fontSize = 12.sp,
-                        color = Color(0xFF78716C)
-                    )
-                }
+                Icon(Icons.Default.Menu, contentDescription = "Menu", tint = Color(0xFF3A403D), modifier = Modifier.size(20.dp))
             }
 
             IconButton(
@@ -2424,12 +2386,75 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     showSettingsDialog = true
                 },
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
-                    .background(Color.White)
-                    .border(1.dp, Color(0xFFE7E2DA), CircleShape)
+                    .background(Color(0x66FFFFFF))
             ) {
-                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color(0xFF1C1917))
+                Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color(0xFF3A403D), modifier = Modifier.size(20.dp))
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Editorial minimal brand header (Lumi-inspired)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.clickable {
+                titleTapCount++
+                if (titleTapCount >= 5) {
+                    titleTapCount = 0
+                    showVoiceTestScreen = true
+                }
+            }
+        ) {
+            Text(
+                text = "Aira",
+                fontSize = 46.sp,
+                fontWeight = FontWeight.Light,
+                letterSpacing = 1.5.sp,
+                color = Color(0xFF1D2623)
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = when {
+                    isMuted -> "MIC MUTED"
+                    isThinkingAi -> "THINKING"
+                    isSpeaking -> "SPEAKING"
+                    isListening || liveVoiceActive -> "LISTENING"
+                    safeModeEnabled -> "KIDS SAFE MODE"
+                    else -> "EXPERIENCE EFFORTLESS CALM"
+                },
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Normal,
+                letterSpacing = 2.4.sp,
+                color = Color(0xFF565F5B)
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(26.dp)
+                        .height(0.8.dp)
+                        .background(Color(0xFFCDBCB2))
+                )
+                Box(
+                    modifier = Modifier
+                        .size(5.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (liveVoiceActive || isListening) Color(0xFF4ADE80)
+                            else Color(0xFFECA98B)
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .width(26.dp)
+                        .height(0.8.dp)
+                        .background(Color(0xFFCDBCB2))
+                )
             }
         }
 
@@ -2608,32 +2633,6 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             contentAlignment = Alignment.Center
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (isListening) {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color(0xFFE3EDF4),
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF4D8B55))
-                            )
-                            Spacer(Modifier.width(7.dp))
-                            Text(
-                                text = "వింటోంది",
-                                color = Color(0xFF1E293B),
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
                 AnimatedAiraOrb(
                     state = orbState,
                     mood = currentMood,
@@ -2659,63 +2658,39 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     }
                 )
 
-                Spacer(Modifier.height(14.dp))
-
-                Surface(
-                    shape = RoundedCornerShape(26.dp),
-                    color = Color(0xF5FFFFFF),
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .fillMaxWidth(0.88f)
-                        .border(1.dp, Color(0xFFDCE7F2), RoundedCornerShape(26.dp))
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
-                    ) {
-                        val lastAi = if (subtitlesEnabled) chatMessages.lastOrNull { !it.isUser }?.text else null
-                        val mainDisplay = lastAi ?: statusText
-                        Text(
-                            text = mainDisplay,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 25.sp,
-                            color = Color(0xFF1E293B),
-                            textAlign = TextAlign.Center,
-                            maxLines = 4
-                        )
-                        val lastUser = if (subtitlesEnabled) chatMessages.lastOrNull { it.isUser }?.text else null
-                        if (lastUser != null && lastAi != null) {
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "మీరు: $lastUser",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color(0xFF64748B),
-                                textAlign = TextAlign.Center,
-                                maxLines = 1
-                            )
-                        }
-                    }
+                val lastAi = if (subtitlesEnabled) chatMessages.lastOrNull { !it.isUser }?.text else null
+                val captionText = when {
+                    lastAi != null && (liveVoiceActive || isListening || isSpeaking || showTypeBar) -> lastAi
+                    liveVoiceActive || isListening || isThinkingAi -> statusText
+                    else -> ""
+                }
+                if (captionText.isNotBlank()) {
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = captionText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Normal,
+                        lineHeight = 20.sp,
+                        color = Color(0xFF4A524E),
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(0.86f)
+                    )
                 }
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        // Collapsible clean text bar (hidden by default so screen stays spotless)
+        if (showTypeBar) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
-                    .weight(1f)
-                    .height(56.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(Color.White)
-                    .border(1.dp, Color(0xFFE2E9EF), RoundedCornerShape(28.dp))
+                    .fillMaxWidth(0.92f)
+                    .padding(bottom = 12.dp)
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(25.dp))
+                    .background(Color(0xD9FFFFFF))
+                    .border(1.dp, Color(0xFFEAD9CE), RoundedCornerShape(25.dp))
                     .padding(horizontal = 6.dp)
             ) {
                 IconButton(
@@ -2723,9 +2698,9 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         showQuickActionsDialog = true
                     },
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(38.dp)
                 ) {
-                    Icon(Icons.Default.Add, contentDescription = "Quick Actions", tint = Color(0xFF44403C))
+                    Icon(Icons.Default.Add, contentDescription = "Quick Actions", tint = Color(0xFF565F5B), modifier = Modifier.size(20.dp))
                 }
 
                 Box(
@@ -2736,16 +2711,16 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 ) {
                     if (textInput.isEmpty()) {
                         Text(
-                            text = "ఏదైనా అడగండి...",
+                            text = "Ask Aira anything...",
                             fontSize = 14.sp,
-                            color = Color(0xFFA8A29E)
+                            color = Color(0xFF9C948E)
                         )
                     }
                     BasicTextField(
                         value = textInput,
                         onValueChange = { textInput = it },
                         singleLine = true,
-                        textStyle = TextStyle(fontSize = 14.sp, color = Color(0xFF1C1917)),
+                        textStyle = TextStyle(fontSize = 14.sp, color = Color(0xFF1D2623)),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -2758,80 +2733,67 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             textInput = ""
                             handleCommand(q)
                         },
-                        modifier = Modifier.size(44.dp)
+                        modifier = Modifier.size(38.dp)
                     ) {
-                        Icon(Icons.Default.Send, contentDescription = "Send", tint = Color(0xFF7AA7C7))
+                        Icon(Icons.Default.Send, contentDescription = "Send", tint = Color(0xFFD98A6C), modifier = Modifier.size(20.dp))
                     }
                 }
             }
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            isMuted -> Color(0xFFFEE2E2)
-                            isListening || handsFreeActive || liveVoiceActive -> Color(0xFFE3EDF4)
-                            else -> Color.White
-                        }
-                    )
-                    .border(
-                        width = 1.5.dp,
-                        color = when {
-                            isMuted -> Color(0xFFDC2626)
-                            isListening || handsFreeActive || liveVoiceActive -> Color(0xFF7AA7C7)
-                            else -> Color(0xFFE2E9EF)
-                        },
-                        shape = CircleShape
-                    )
-                    .clickable {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        emptyListenRetries = 0
-                        if (liveVoiceActive) {
-                            endConversation()
-                        } else if (!handsFreeActive) {
-                            handsFreeActive = true
-                            isMuted = false
-                            lastSpeechTimeMs = System.currentTimeMillis()
-                            startListening()
-                        } else if (!isMuted) {
-                            isMuted = true
-                            voiceRmsLevel = 0f
-                            try { speechRecognizer.stopListening() } catch (_: Exception) { }
-                            isListening = false
-                            statusText = "మైక్ మ్యూట్ చేయబడింది"
-                        } else {
-                            isMuted = false
-                            lastSpeechTimeMs = System.currentTimeMillis()
-                            startListening()
-                        }
-                    }
-            ) {
-                MicIcon(
-                    muted = isMuted,
-                    tint = if (isMuted) Color(0xFFDC2626) else if (handsFreeActive || liveVoiceActive) Color(0xFF7AA7C7) else Color(0xFF44403C),
-                    modifier = Modifier.size(26.dp)
-                )
-            }
-
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(56.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF18181B))
-                    .clickable { endConversation() }
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "End Conversation",
-                    tint = Color.White,
-                    modifier = Modifier.size(26.dp)
-                )
-            }
         }
+
+        // Primary soft-peach pill button (Lumi-style)
+        val isSessionRunning = liveVoiceActive || handsFreeActive || isListening
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth(0.76f)
+                .height(54.dp)
+                .clip(RoundedCornerShape(28.dp))
+                .background(
+                    if (isSessionRunning) Color(0xFFF6C4C4)
+                    else Color(0xFFFAD7C0)
+                )
+                .clickable {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    emptyListenRetries = 0
+                    if (isSessionRunning) {
+                        endConversation()
+                    } else if (realVoiceEnabled && isNetworkAvailable(context)) {
+                        startLiveVoiceCall()
+                    } else {
+                        handsFreeActive = true
+                        isMuted = false
+                        lastSpeechTimeMs = System.currentTimeMillis()
+                        startListening()
+                    }
+                }
+        ) {
+            Text(
+                text = if (isSessionRunning) "Stop" else "Start Talking",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
+                letterSpacing = 0.4.sp,
+                color = Color(0xFF1F2623)
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // Minimal secondary action link
+        Text(
+            text = if (showTypeBar) "Hide keyboard bar" else "Type a message",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Normal,
+            color = Color(0xFF4A524E),
+            modifier = Modifier
+                .clickable {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    showTypeBar = !showTypeBar
+                }
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+
+        Spacer(Modifier.height(8.dp))
     }
 
     if (showVoiceSettingsDialog) {
@@ -3781,16 +3743,36 @@ private fun AnimatedAiraOrb(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
-    val infinite = rememberInfiniteTransition(label = "airaCloud3D")
+    val infinite = rememberInfiniteTransition(label = "airaPearlOrb")
 
     val breathe by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2500, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 3200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "breathe"
+    )
+
+    val ringDrift by infinite.animateFloat(
+        initialValue = -6f,
+        targetValue = 6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 5200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "ringDrift"
+    )
+
+    val sparklePulse by infinite.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "sparkle"
     )
 
     val smoothRms by animateFloatAsState(
@@ -3799,399 +3781,165 @@ private fun AnimatedAiraOrb(
         label = "rms"
     )
 
-    val speakBounce by infinite.animateFloat(
+    val speakPulse by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 340, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "speak"
     )
 
-    val thinkPulse by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 950, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "think"
-    )
-
-    val blinkVal by infinite.animateFloat(
-        initialValue = 1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = keyframes {
-                durationMillis = 4100
-                1f at 0
-                1f at 3700
-                0.08f at 3820
-                1f at 3960
-            },
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "blink"
-    )
-
-    // Subtle squishy plush physics while standing on its two cute stubby legs
-    val bounceY = when (state) {
-        OrbState.SPEAKING -> -speakBounce * 5.5f
-        OrbState.LISTENING -> -smoothRms * 4.5f
-        OrbState.THINKING -> -thinkPulse * 2.5f
-        OrbState.IDLE -> -breathe * 2.4f
+    val activeScale = when (state) {
+        OrbState.LISTENING -> 1f + 0.045f * breathe + 0.08f * smoothRms
+        OrbState.SPEAKING -> 1f + 0.055f * speakPulse + 0.03f * breathe
+        OrbState.THINKING -> 1f + 0.04f * breathe
+        OrbState.IDLE -> 1f + 0.025f * breathe
     }
-    val squashX = when (state) {
-        OrbState.SPEAKING -> 1.0f + (1f - speakBounce) * 0.036f
-        OrbState.LISTENING -> 1.0f + smoothRms * 0.045f
-        else -> 1.0f + (1f - breathe) * 0.014f
-    }
-    val squashY = when (state) {
-        OrbState.SPEAKING -> 1.0f + speakBounce * 0.040f
-        OrbState.LISTENING -> 1.0f + smoothRms * 0.050f
-        else -> 1.0f + breathe * 0.018f
-    }
-    val tiltDeg = when (state) {
-        OrbState.THINKING -> -3.5f + thinkPulse * 7f
-        OrbState.SPEAKING -> -1.4f + speakBounce * 2.8f
-        else -> -0.8f + breathe * 1.6f
-    }
-
-    // Exact warm needle-felted cream cloud 3D palette from reference photo
-    val woolHighlight = Color(0xFFFFFCF5)
-    val woolLight = Color(0xFFFAF1E2)
-    val woolMid = Color(0xFFF0DFC6)
-    val woolShadow = Color(0xFFDDC3A2)
-    val woolDeep = Color(0xFFC9AA84)
-    val blushColor = Color(0xFFEEAA92)
-    val eyeColor = Color(0xFF3B2214)
-    val eyeRimShadow = Color(0xFF6B4730)
-    val smileColor = Color(0xFF4B2D1C)
-    val tongueColor = Color(0xFFE78E82)
-    val isHappyMood = mood == UserMood.HAPPY
 
     Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(236.dp)
-            .clickable(enabled = enabled) { onClick() },
-        contentAlignment = Alignment.Center
+            .size(290.dp)
+            .clickable(enabled = enabled) { onClick() }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val cx = w * 0.50f
-            val baseCy = h * 0.50f
-            val bY = bounceY.dp.toPx()
+            val cx = w * 0.5f
+            val cy = h * 0.5f
+            val orbR = w * 0.305f * activeScale
 
-            // Soft warm ambient halo when listening or speaking
-            if (state == OrbState.LISTENING || state == OrbState.SPEAKING) {
-                val haloRadius = w * (0.43f + (if (state == OrbState.LISTENING) smoothRms * 0.06f else speakBounce * 0.03f))
-                val haloAlpha = if (state == OrbState.LISTENING) 0.24f + smoothRms * 0.12f else 0.18f + speakBounce * 0.08f
-                val haloColor = if (state == OrbState.LISTENING) Color(0xFFE9A87C) else Color(0xFFE8C49A)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(haloColor.copy(alpha = haloAlpha), Color.Transparent),
-                        center = Offset(cx, baseCy + bY * 0.35f),
-                        radius = haloRadius
-                    ),
-                    radius = haloRadius,
-                    center = Offset(cx, baseCy + bY * 0.35f)
-                )
-            }
-
-            // Grounded soft floor contact shadow (matches studio photo)
-            val shadowScale = (1f + bounceY * 0.016f).coerceIn(0.84f, 1.04f)
-            val shadowCenterY = h * 0.855f
-            drawOval(
+            // 1. Soft ambient prism aura behind the orb
+            drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF8C6B49).copy(alpha = 0.26f),
-                        Color(0xFF8C6B49).copy(alpha = 0.09f),
-                        Color.Transparent
+                    colorStops = arrayOf(
+                        0.0f to Color(0x55FFD8B4),
+                        0.45f to Color(0x33E9D5FF),
+                        0.75f to Color(0x1CFBCFE8),
+                        1.0f to Color.Transparent
                     ),
-                    center = Offset(cx, shadowCenterY),
-                    radius = w * 0.33f * shadowScale
+                    center = Offset(cx, cy),
+                    radius = orbR * 1.65f
                 ),
-                topLeft = Offset(cx - w * 0.31f * shadowScale, shadowCenterY - h * 0.048f * shadowScale),
-                size = Size(w * 0.62f * shadowScale, h * 0.096f * shadowScale)
+                radius = orbR * 1.65f,
+                center = Offset(cx, cy)
             )
 
-            // Draw the two cute stubby 3D standing legs first (anchored slightly behind bottom belly)
-            val legW = w * 0.138f
-            val legH = h * 0.155f
-            val legTopY = h * 0.695f + bY * 0.22f
-            val leftLegX = cx - w * 0.175f
-            val rightLegX = cx + w * 0.037f
-
-            fun drawStubbyLeg(lx: Float) {
-                val footCenterX = lx + legW * 0.5f
-                val footBottomY = legTopY + legH
-                // Individual tight contact shadow directly under each little foot
+            // 2. Back half of delicate tilted orbital rings (warm rose-gold & pearl lavender)
+            withTransform({
+                rotate(degrees = -26f + ringDrift * 0.45f, pivot = Offset(cx, cy))
+            }) {
                 drawOval(
-                    color = Color(0xFF7D5D3E).copy(alpha = 0.22f),
-                    topLeft = Offset(footCenterX - legW * 0.58f, footBottomY - h * 0.020f),
-                    size = Size(legW * 1.16f, h * 0.038f)
+                    color = Color(0x78E5B398),
+                    topLeft = Offset(cx - orbR * 1.46f, cy - orbR * 0.56f),
+                    size = Size(orbR * 2.92f, orbR * 1.12f),
+                    style = Stroke(width = 1.6f)
                 )
-                // Cylindrical 3D plush leg
-                drawRoundRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(woolShadow, woolLight, woolHighlight, woolMid, woolDeep),
-                        startX = lx,
-                        endX = lx + legW
-                    ),
-                    topLeft = Offset(lx, legTopY),
-                    size = Size(legW, legH * 0.90f),
-                    cornerRadius = CornerRadius(legW * 0.42f, legW * 0.42f)
-                )
-                // Cute slightly rounded toe/foot cushion at bottom
+            }
+            withTransform({
+                rotate(degrees = 34f - ringDrift * 0.35f, pivot = Offset(cx, cy))
+            }) {
                 drawOval(
-                    brush = Brush.radialGradient(
-                        colors = listOf(woolHighlight, woolLight, woolMid, woolShadow),
-                        center = Offset(footCenterX - legW * 0.10f, footBottomY - legW * 0.26f),
-                        radius = legW * 0.72f
-                    ),
-                    topLeft = Offset(lx - legW * 0.06f, footBottomY - legW * 0.56f),
-                    size = Size(legW * 1.12f, legW * 0.62f)
-                )
-                // Soft shadow where cloud belly overlaps the top of each leg
-                drawOval(
-                    color = woolDeep.copy(alpha = 0.42f),
-                    topLeft = Offset(lx + legW * 0.05f, legTopY + legH * 0.02f),
-                    size = Size(legW * 0.90f, legH * 0.24f)
+                    color = Color(0x66D6CCF0),
+                    topLeft = Offset(cx - orbR * 1.38f, cy - orbR * 0.48f),
+                    size = Size(orbR * 2.76f, orbR * 0.96f),
+                    style = Stroke(width = 1.3f)
                 )
             }
 
-            drawStubbyLeg(leftLegX)
-            drawStubbyLeg(rightLegX)
-
-            // Main fluffy 3D cloud body with squash/stretch and gentle tilt
-            withTransform({
-                translate(left = 0f, top = bY)
-                rotate(degrees = tiltDeg, pivot = Offset(cx, baseCy))
-                scale(scaleX = squashX, scaleY = squashY, pivot = Offset(cx, h * 0.72f))
-            }) {
-                // Define asymmetrical plush cloud lobes matching reference photo silhouette
-                data class Puff(val ox: Float, val oy: Float, val rx: Float, val ry: Float)
-                val puffs = listOf(
-                    // Outer left & right side puffs
-                    Puff(-0.275f, 0.045f, 0.168f, 0.168f),
-                    Puff(0.285f, 0.052f, 0.172f, 0.165f),
-                    // Upper left & right shoulder puffs
-                    Puff(-0.178f, -0.095f, 0.162f, 0.160f),
-                    Puff(0.188f, -0.088f, 0.166f, 0.162f),
-                    // Lower belly cushions
-                    Puff(-0.118f, 0.120f, 0.180f, 0.162f),
-                    Puff(0.118f, 0.122f, 0.182f, 0.160f),
-                    // Tallest center crown puff
-                    Puff(0.000f, -0.172f, 0.168f, 0.162f),
-                    // Smooth inner belly bridge
-                    Puff(0.000f, 0.032f, 0.235f, 0.205f)
-                )
-
-                // Pass 1: Subtle warm under-shadow layer for plush 3D depth separation
-                for (p in puffs) {
-                    val px = cx + w * p.ox
-                    val py = baseCy + h * p.oy + h * 0.018f
-                    drawOval(
-                        brush = Brush.radialGradient(
-                            colors = listOf(woolDeep.copy(alpha = 0.65f), woolShadow.copy(alpha = 0.50f), Color.Transparent),
-                            center = Offset(px, py),
-                            radius = w * p.rx * 1.06f
-                        ),
-                        topLeft = Offset(px - w * p.rx * 1.02f, py - h * p.ry * 1.02f),
-                        size = Size(w * p.rx * 2.04f, h * p.ry * 2.04f)
-                    )
-                }
-
-                // Pass 2: Main 3D sculpted cream-wool puffs (shaded from upper-left studio light)
-                for (p in puffs) {
-                    val px = cx + w * p.ox
-                    val py = baseCy + h * p.oy
-                    drawOval(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                woolHighlight,
-                                woolLight,
-                                woolMid,
-                                woolShadow
-                            ),
-                            center = Offset(px - w * p.rx * 0.28f, py - h * p.ry * 0.32f),
-                            radius = w * p.rx * 1.38f
-                        ),
-                        topLeft = Offset(px - w * p.rx, py - h * p.ry),
-                        size = Size(w * p.rx * 2f, h * p.ry * 2f)
-                    )
-                }
-
-                // Pass 3: Seamless center face pillow blend so eyes/smile rest on a smooth plush front
-                val faceX = cx
-                val faceY = baseCy + h * 0.018f
-                drawOval(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            woolHighlight,
-                            woolLight,
-                            woolMid.copy(alpha = 0.92f),
-                            Color.Transparent
-                        ),
-                        center = Offset(faceX - w * 0.05f, faceY - h * 0.06f),
-                        radius = w * 0.295f
+            // 3. Iridescent outer pearl-glass sphere base (lavender -> blush -> pearl cream)
+            drawCircle(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFFD9C6FA),
+                        Color(0xFFF6D5E5),
+                        Color(0xFFFFE4C9),
+                        Color(0xFFFFF6EC)
                     ),
-                    topLeft = Offset(faceX - w * 0.29f, faceY - h * 0.24f),
-                    size = Size(w * 0.58f, h * 0.48f)
-                )
+                    start = Offset(cx - orbR, cy - orbR),
+                    end = Offset(cx + orbR, cy + orbR)
+                ),
+                radius = orbR,
+                center = Offset(cx, cy)
+            )
 
-                // Soft warm crown rim light on top puff
-                drawOval(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.55f), Color.Transparent),
-                        center = Offset(cx - w * 0.03f, baseCy - h * 0.245f),
-                        radius = w * 0.135f
+            // 4. Holographic pastel sky-violet crescent tint on upper-left rim
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color(0x88C7D2FE),
+                        0.55f to Color(0x55E9D5FF),
+                        1.0f to Color.Transparent
                     ),
-                    topLeft = Offset(cx - w * 0.14f, baseCy - h * 0.305f),
-                    size = Size(w * 0.28f, h * 0.13f)
+                    center = Offset(cx - orbR * 0.38f, cy - orbR * 0.42f),
+                    radius = orbR * 1.05f
+                ),
+                radius = orbR,
+                center = Offset(cx, cy)
+            )
+
+            // 5. Radiant golden-peach luminous inner sun core
+            val coreRadius = orbR * (0.76f + 0.08f * breathe)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color(0xFFFFFFFF),
+                        0.22f to Color(0xFFFFF4DF),
+                        0.55f to Color(0xCCFFD2A3),
+                        0.82f to Color(0x55F9B8C6),
+                        1.0f to Color.Transparent
+                    ),
+                    center = Offset(cx + orbR * 0.04f, cy + orbR * 0.02f),
+                    radius = coreRadius
+                ),
+                radius = orbR,
+                center = Offset(cx, cy)
+            )
+
+            // 6. Soft translucent glass rim highlight
+            drawCircle(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xCCFFFFFF),
+                        Color(0x22FFFFFF),
+                        Color(0x99FFF7EE)
+                    ),
+                    start = Offset(cx - orbR * 0.7f, cy - orbR * 0.7f),
+                    end = Offset(cx + orbR * 0.7f, cy + orbR * 0.7f)
+                ),
+                radius = orbR - 1.2f,
+                center = Offset(cx, cy),
+                style = Stroke(width = 2.4f)
+            )
+
+            // 7. Delicate twinkling 4-point sparkles
+            val starCoords = listOf(
+                Triple(cx - orbR * 1.12f, cy - orbR * 0.72f, 6.5f * sparklePulse),
+                Triple(cx + orbR * 1.24f, cy + orbR * 0.06f, 8.0f * (1.25f - sparklePulse * 0.4f)),
+                Triple(cx - orbR * 0.68f, cy + orbR * 1.12f, 5.0f * sparklePulse)
+            )
+            for ((sx, sy, sr) in starCoords) {
+                drawLine(
+                    color = Color(0xD9FFF4D6),
+                    start = Offset(sx - sr, sy),
+                    end = Offset(sx + sr, sy),
+                    strokeWidth = 1.6f,
+                    cap = StrokeCap.Round
                 )
-
-                // Rosy peach blush cheeks (glow slightly warmer when happy/listening/speaking)
-                val blushAlpha = when {
-                    isHappyMood || state == OrbState.SPEAKING -> 0.58f
-                    state == OrbState.LISTENING -> 0.50f + smoothRms * 0.12f
-                    else -> 0.44f
-                }
-                val blushY = baseCy + h * 0.065f
-                val blushOffsetX = w * 0.148f
-                for (side in listOf(-1f, 1f)) {
-                    val bx = cx + side * blushOffsetX
-                    drawOval(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                blushColor.copy(alpha = blushAlpha),
-                                blushColor.copy(alpha = blushAlpha * 0.35f),
-                                Color.Transparent
-                            ),
-                            center = Offset(bx, blushY),
-                            radius = w * 0.072f
-                        ),
-                        topLeft = Offset(bx - w * 0.072f, blushY - h * 0.046f),
-                        size = Size(w * 0.144f, h * 0.092f)
-                    )
-                }
-
-                // Cute espresso-brown 3D bead eyes (wide-set, adorable proportions matching reference photo)
-                val eyeY = baseCy + h * 0.008f
-                val eyeOffsetX = w * 0.104f
-                val eyeRadius = w * 0.030f
-                val useHappyEyes = isHappyMood && state != OrbState.THINKING
-
-                for (side in listOf(-1f, 1f)) {
-                    val ex = cx + side * eyeOffsetX
-                    if (useHappyEyes) {
-                        val happyEyePath = Path().apply {
-                            moveTo(ex - eyeRadius * 1.15f, eyeY + eyeRadius * 0.35f)
-                            quadraticBezierTo(
-                                ex, eyeY - eyeRadius * 1.35f,
-                                ex + eyeRadius * 1.15f, eyeY + eyeRadius * 0.35f
-                            )
-                        }
-                        drawPath(
-                            path = happyEyePath,
-                            color = eyeColor,
-                            style = Stroke(width = w * 0.022f, cap = StrokeCap.Round)
-                        )
-                    } else {
-                        val scaleY = blinkVal.coerceIn(0.08f, 1f)
-                        val eyeH = eyeRadius * 2.15f * scaleY
-                        val eyeW = eyeRadius * 2.02f
-                        // Tiny soft socket shadow where bead eye nests into wool
-                        drawOval(
-                            color = eyeRimShadow.copy(alpha = 0.28f),
-                            topLeft = Offset(ex - eyeW * 0.62f, eyeY - eyeH * 0.54f + h * 0.004f),
-                            size = Size(eyeW * 1.24f, eyeH * 1.12f)
-                        )
-                        // Espresso bead eye
-                        drawOval(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0xFF5D3A24), eyeColor, Color(0xFF23130A)),
-                                center = Offset(ex - eyeRadius * 0.30f, eyeY - eyeRadius * 0.30f * scaleY),
-                                radius = eyeRadius * 1.35f
-                            ),
-                            topLeft = Offset(ex - eyeW * 0.5f, eyeY - eyeH * 0.5f),
-                            size = Size(eyeW, eyeH)
-                        )
-                        // Soft glossy studio catchlight dot
-                        if (scaleY > 0.45f) {
-                            drawCircle(
-                                color = Color.White.copy(alpha = 0.90f),
-                                radius = eyeRadius * 0.34f,
-                                center = Offset(ex - eyeRadius * 0.28f, eyeY - eyeRadius * 0.32f)
-                            )
-                        }
-                    }
-                }
-
-                // Warm brown curved stitched smile / cute animated speaking mouth
-                val mouthY = baseCy + h * 0.064f
-                val mouthHalfW = w * 0.058f
-                if (state == OrbState.SPEAKING) {
-                    val openH = h * (0.026f + speakBounce * 0.030f)
-                    val openW = mouthHalfW * (1.35f + speakBounce * 0.25f)
-                    drawOval(
-                        color = smileColor,
-                        topLeft = Offset(cx - openW * 0.5f, mouthY - openH * 0.25f),
-                        size = Size(openW, openH)
-                    )
-                    // Cute tiny peach tongue inside open mouth
-                    drawOval(
-                        color = tongueColor,
-                        topLeft = Offset(cx - openW * 0.30f, mouthY + openH * 0.16f),
-                        size = Size(openW * 0.60f, openH * 0.48f)
-                    )
-                } else if (state == OrbState.THINKING) {
-                    val thinkPath = Path().apply {
-                        moveTo(cx - mouthHalfW * 0.68f, mouthY + h * 0.008f)
-                        quadraticBezierTo(
-                            cx, mouthY + h * 0.020f,
-                            cx + mouthHalfW * 0.68f, mouthY + h * 0.004f
-                        )
-                    }
-                    drawPath(
-                        path = thinkPath,
-                        color = smileColor,
-                        style = Stroke(width = w * 0.017f, cap = StrokeCap.Round)
-                    )
-                } else {
-                    val smileDepth = if (isHappyMood) h * 0.062f else h * 0.048f
-                    val smilePath = Path().apply {
-                        moveTo(cx - mouthHalfW, mouthY)
-                        quadraticBezierTo(cx, mouthY + smileDepth, cx + mouthHalfW, mouthY)
-                    }
-                    drawPath(
-                        path = smilePath,
-                        color = smileColor,
-                        style = Stroke(width = w * 0.018f, cap = StrokeCap.Round)
-                    )
-                }
-
-                // Floating cream thinking dots above top puff when thinking
-                if (state == OrbState.THINKING) {
-                    for (idx in 0..2) {
-                        val phase = ((thinkPulse + idx * 0.28f) % 1f)
-                        val dotX = cx + (idx - 1) * w * 0.095f
-                        val dotY = baseCy - h * (0.375f + phase * 0.045f)
-                        drawCircle(
-                            color = woolHighlight.copy(alpha = 0.72f + phase * 0.28f),
-                            radius = w * 0.020f,
-                            center = Offset(dotX, dotY)
-                        )
-                        drawCircle(
-                            color = woolShadow.copy(alpha = 0.55f),
-                            radius = w * 0.020f,
-                            center = Offset(dotX, dotY),
-                            style = Stroke(width = w * 0.005f)
-                        )
-                    }
-                }
+                drawLine(
+                    color = Color(0xD9FFF4D6),
+                    start = Offset(sx, sy - sr),
+                    end = Offset(sx, sy + sr),
+                    strokeWidth = 1.6f,
+                    cap = StrokeCap.Round
+                )
+                drawCircle(
+                    color = Color(0xE6FFFFFF),
+                    radius = sr * 0.25f,
+                    center = Offset(sx, sy)
+                )
             }
         }
     }
