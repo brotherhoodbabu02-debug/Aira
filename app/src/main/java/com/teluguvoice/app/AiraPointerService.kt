@@ -268,6 +268,20 @@ class AiraPointerService : AccessibilityService() {
                 showStatusPill("Tapping...", Color.parseColor("#60A5FA"))
                 tapIndexedElement(target)
             }
+            "find_and_tap", "scroll_and_tap", "find_tap" -> {
+                if (target.isBlank()) {
+                    false to "Tell me what button or option to find."
+                } else {
+                    showStatusPill("Finding $target...", Color.parseColor("#60A5FA"))
+                    performFindAndTap(target)
+                }
+            }
+            "wait", "wait_loading", "pause_step" -> {
+                val ms = target.trim().toLongOrNull()?.coerceIn(400L, 3500L) ?: 1200L
+                showStatusPill("Waiting...", Color.parseColor("#FBBF24"))
+                try { Thread.sleep(ms) } catch (_: InterruptedException) {}
+                true to "Waited ${ms}ms."
+            }
             "press_enter", "enter", "submit", "search_submit" -> {
                 showStatusPill("Searching...", Color.parseColor("#FBBF24"))
                 val ok = pressEnterOrSearch()
@@ -1564,6 +1578,46 @@ class AiraPointerService : AccessibilityService() {
         }
         if (ok && numbersShowing) scheduleNumberRefresh(900L)
         return ok to if (ok) "Tapped #$id (${elem.label.take(30)})." else "Could not tap #$id."
+    }
+
+    fun getScreenSignature(): String {
+        return try {
+            val root = getActiveAppRoot() ?: return ""
+            val pkg = root.packageName?.toString().orEmpty()
+            val sample = lastUiMap.take(6).joinToString(",") { it.label.take(12) }
+            "$pkg:${lastUiMap.size}:$sample"
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun performFindAndTap(rawTarget: String): Pair<Boolean, String> {
+        val clean = rawTarget.trim()
+        val low = clean.lowercase()
+        if (DANGEROUS_TAP_WORDS.any { low.contains(it) }) {
+            return false to "For safety, please tap '$clean' yourself."
+        }
+        for (attempt in 0..5) {
+            val root = getActiveAppRoot()
+            val node = findBestNode(root, clean)
+            if (node != null) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                val ok = if (clickNodeOrParent(node)) {
+                    true
+                } else if (r.width() > 6 && r.height() > 6) {
+                    performFirmTap(r.exactCenterX(), r.exactCenterY(), 90L)
+                } else {
+                    false
+                }
+                if (ok) return true to "Found and tapped '$clean'."
+            }
+            if (attempt < 5) {
+                performSmartScroll("down")
+                try { Thread.sleep(360L) } catch (_: InterruptedException) {}
+            }
+        }
+        return false to "Scrolled 5 times but could not find '$clean'."
     }
 
     fun captureQuickScreenSnapshot(settleMs: Long = 200L, maxChars: Int = 1400): String {
