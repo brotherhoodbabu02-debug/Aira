@@ -526,6 +526,158 @@ object AiChatHelper {
         }
     }
 
+
+    private const val TURBO_PLANNER_SYSTEM =
+        "You are Aira Turbo, an ultra-fast Android phone automation planner. " +
+        "Output ONLY compact JSON action objects, one per line, NO prose, NO markdown fences. " +
+        "Format: {\"a\":\"ACTION\",\"t\":\"TARGET\"}. " +
+        "Actions: open_app (app name), type_and_enter (search text), tap_element (ID from screen_map), " +
+        "find_and_tap (auto-scrolls to find text), tap_item (1/2/3), tap (label), type (text), append_text, " +
+        "press_enter, backspace (count), delete_word, clear_text, copy_text, paste_text, hide_keyboard, " +
+        "take_photo, switch_camera, open_last_photo, media_pause, media_play, media_next, media_prev, " +
+        "volume_up, volume_down, volume_mute, screenshot, notifications, quick_settings, lock_screen, " +
+        "split_screen, close_app, long_press, double_tap, zoom_in, zoom_out, scroll_down, scroll_up, " +
+        "scroll_left, scroll_right, scroll_top, scroll_bottom, open_settings, ringer_silent, ringer_vibrate, " +
+        "ringer_normal, wait, back, home, say (short spoken reply ONLY if answering a question or reporting a block/error), " +
+        "next (emit as last object if more steps are needed on the NEXT screen), done (emit when finished). " +
+        "RULES: Chain multiple safe actions on the current screen (e.g. open_app then next). " +
+        "NEVER auto-tap Send after typing unless user explicitly asked to send. " +
+        "NEVER tap Pay, Place Order, Send Money, or UPI — emit {\"a\":\"say\",\"t\":\"Your turn to pay.\"} and done. " +
+        "Dismiss harmless Skip/Close/Not Now popups if blocking."
+
+    fun streamTurboPlan(
+        goal: String,
+        screenMap: String,
+        historySteps: List<String>,
+        onMove: (action: String, target: String) -> Unit,
+        onComplete: (needsNextRound: Boolean, error: String?) -> Unit
+    ) {
+        var conn: HttpURLConnection? = null
+        val byokKey = activeDirectKey()
+        try {
+            val targetUrl = if (byokKey != null) {
+                val encKey = URLEncoder.encode(byokKey, "UTF-8")
+                GEMINI_API_BASE + DIRECT_TEXT_MODEL + ":streamGenerateContent?alt=sse&key=" + encKey
+            } else {
+                WORKER_URL
+            }
+            val url = URL(targetUrl)
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 7000
+                readTimeout = 18000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            }
+
+            val userPrompt = buildString {
+                append("GOAL: ").append(goal.take(260)).append("\n")
+                if (historySteps.isNotEmpty()) {
+                    append("DONE SO FAR: ").append(historySteps.takeLast(6).joinToString(" -> ")).append("\n")
+                }
+                append("SCREEN_MAP:\n").append(screenMap.ifBlank { "(empty)" }.take(950))
+            }
+
+            val payload = if (byokKey != null) {
+                JSONObject().apply {
+                    put("systemInstruction", JSONObject().put(
+                        "parts", JSONArray().put(JSONObject().put("text", TURBO_PLANNER_SYSTEM))
+                    ))
+                    put("contents", JSONArray().put(JSONObject().apply {
+                        put("role", "user")
+                        put("parts", JSONArray().put(JSONObject().put("text", userPrompt)))
+                    }))
+                    put("generationConfig", JSONObject().apply {
+                        put("temperature", 0.0)
+                        put("maxOutputTokens", 280)
+                    })
+                }
+            } else {
+                JSONObject().apply {
+                    put("action", "turbo_plan")
+                    put("systemPrompt", TURBO_PLANNER_SYSTEM)
+                    put("userPrompt", userPrompt)
+                }
+            }
+
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+                writer.flush()
+            }
+
+            val code = conn.responseCode
+            if (code == 429) {
+                onComplete(false, "Quota limit reached")
+                return
+            }
+            if (code !in 200..299) {
+                onComplete(false, "HTTP $code")
+                return
+            }
+
+            val reader = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
+            val objBuf = StringBuilder()
+            var braceDepth = 0
+            var inStr = false
+            var esc = false
+            var needsNext = false
+            var emittedDone = false
+
+            var line: String?
+            while (reader.readLine().also { line = it } != null) {
+                val trimmed = line?.trim() ?: continue
+                if (!trimmed.startsWith("data:")) continue
+                val dataPart = trimmed.removePrefix("data:").trim()
+                if (dataPart.isEmpty() || dataPart == "[DONE]") continue
+                val chunk = extractTextFromSseJson(dataPart)
+                if (chunk.isEmpty()) continue
+
+                for (ch in chunk) {
+                    if (braceDepth == 0) {
+                        if (ch == '{') {
+                            braceDepth = 1
+                            objBuf.setLength(0)
+                            objBuf.append(ch)
+                        }
+                        continue
+                    }
+                    objBuf.append(ch)
+                    when {
+                        esc -> esc = false
+                        inStr && ch == '\\' -> esc = true
+                        ch == '"' -> inStr = !inStr
+                        !inStr && ch == '{' -> braceDepth++
+                        !inStr && ch == '}' -> {
+                            braceDepth--
+                            if (braceDepth == 0) {
+                                val rawObj = objBuf.toString()
+                                objBuf.setLength(0)
+                                try {
+                                    val j = JSONObject(rawObj)
+                                    val act = j.optString("a", j.optString("action", "")).trim().lowercase()
+                                    val tgt = j.optString("t", j.optString("target", "")).trim()
+                                    when (act) {
+                                        "next", "continue" -> needsNext = true
+                                        "done", "finish" -> emittedDone = true
+                                        "" -> {}
+                                        else -> onMove(act, tgt)
+                                    }
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                }
+            }
+            reader.close()
+            UsageQuotaManager.reportSuccess()
+            onComplete(needsNext && !emittedDone, null)
+        } catch (e: Exception) {
+            onComplete(false, e.message ?: "Network error")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
     private fun extractTextFromSseJson(jsonStr: String): String {
         return try {
             val obj = JSONObject(jsonStr)
