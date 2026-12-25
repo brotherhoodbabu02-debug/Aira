@@ -350,15 +350,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     var showMenuDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var setupRefreshTick by remember { mutableStateOf(0) }
-    var showStartupSetupDialog by remember {
-        val coreOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
-        val accOk = AiraPointerService.instance != null
-        val overlayOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(context) else true
-        val dismissed = prefs.getBoolean("startup_setup_dismissed", false)
-        mutableStateOf(!dismissed && (!coreOk || !accOk || !overlayOk))
-    }
+    var showStartupSetupDialog by remember { mutableStateOf(false) }
     var showQuickActionsDialog by remember { mutableStateOf(false) }
     var showOnlineAiConsent by remember { mutableStateOf(false) }
     var pendingAiQuestion by remember { mutableStateOf("") }
@@ -1032,6 +1024,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     val allCorePermissionsLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
+        setupRefreshTick++
         val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (micGranted) {
@@ -2344,6 +2337,311 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         else -> OrbState.IDLE
     }
 
+    // Stage 34: Google Voice Access-style Mandatory Full-Screen Permission Gate
+    val _gateTick = setupRefreshTick
+    val gateMicOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    val gateContactsOk = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+    val gateCallOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+    val gateNotifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    } else true
+    val gateCoreOk = gateMicOk && gateContactsOk && gateCallOk && gateNotifOk
+    val gateAccOk = AiraPointerService.instance != null && _gateTick >= 0
+    val gateOverlayOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(context) else true
+    val allPermissionsReady = gateCoreOk && gateAccOk && gateOverlayOk
+
+    if (!allPermissionsReady || showStartupSetupDialog) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFFFDF9F6),
+                            Color(0xFFFAF2EE),
+                            Color(0xFFF6ECE8)
+                        )
+                    )
+                )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "Aira",
+                fontSize = 42.sp,
+                fontWeight = FontWeight.Light,
+                letterSpacing = 1.5.sp,
+                color = Color(0xFF1D2623)
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "PERMISSIONS SETUP",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Normal,
+                letterSpacing = 2.4.sp,
+                color = Color(0xFF565F5B)
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(modifier = Modifier.width(26.dp).height(0.8.dp).background(Color(0xFFCDBCB2)))
+                Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(Color(0xFFECA98B)))
+                Box(modifier = Modifier.width(26.dp).height(0.8.dp).background(Color(0xFFCDBCB2)))
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "Aira పని చేయడానికి క్రింది పర్మిషన్స్ అన్నీ ఆన్ చేయండి. అన్నీ ఆన్ అయిన వెంటనే యాప్ ఓపెన్ అవుతుంది.",
+                fontSize = 13.sp,
+                lineHeight = 19.sp,
+                color = Color(0xFF565F5B),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(0.92f)
+            )
+            Spacer(Modifier.height(20.dp))
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // Step 1: Core Android Permissions
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (gateCoreOk) Color(0xE6ECFDF5) else Color(0xE6FFFFFF),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (gateCoreOk) Color(0xFFA7F3D0) else Color(0xFFEAD9CE),
+                            RoundedCornerShape(20.dp)
+                        )
+                        .clickable(enabled = !gateCoreOk) { requestAllCorePermissionsUpfront() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "1. Mic, Contacts, Calls & Alerts",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF1D2623)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (gateCoreOk) "Allowed" else "వాయిస్, కాల్స్ & నోటిఫికేషన్ల కోసం అవసరం",
+                                fontSize = 12.sp,
+                                color = if (gateCoreOk) Color(0xFF059669) else Color(0xFF6B7280)
+                            )
+                        }
+                        Text(
+                            text = if (gateCoreOk) "✓" else "Allow",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (gateCoreOk) Color(0xFF059669) else Color(0xFFC26D4A)
+                        )
+                    }
+                }
+
+                // Step 2: Accessibility Screen Control (Voice Access style)
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (gateAccOk) Color(0xE6ECFDF5) else Color(0xE6FFFFFF),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (gateAccOk) Color(0xFFA7F3D0) else Color(0xFFEAD9CE),
+                            RoundedCornerShape(20.dp)
+                        )
+                        .clickable(enabled = !gateAccOk) {
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } catch (_: Exception) { }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "2. Screen Control (Accessibility)",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF1D2623)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (gateAccOk) "Active" else "Downloaded apps → Aira Screen Control ఆన్ చేయండి",
+                                fontSize = 12.sp,
+                                color = if (gateAccOk) Color(0xFF059669) else Color(0xFF6B7280)
+                            )
+                        }
+                        Text(
+                            text = if (gateAccOk) "✓" else "Turn On",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (gateAccOk) Color(0xFF059669) else Color(0xFFC26D4A)
+                        )
+                    }
+                }
+
+                // Step 3: Display Over Other Apps (Overlay)
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (gateOverlayOk) Color(0xE6ECFDF5) else Color(0xE6FFFFFF),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (gateOverlayOk) Color(0xFFA7F3D0) else Color(0xFFEAD9CE),
+                            RoundedCornerShape(20.dp)
+                        )
+                        .clickable(enabled = !gateOverlayOk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            try {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                            } catch (_: Exception) { }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "3. Display Over Other Apps",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF1D2623)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (gateOverlayOk) "Allowed" else "ఇతర యాప్స్ పై పని చేయడానికి Overlay ఆన్ చేయండి",
+                                fontSize = 12.sp,
+                                color = if (gateOverlayOk) Color(0xFF059669) else Color(0xFF6B7280)
+                            )
+                        }
+                        Text(
+                            text = if (gateOverlayOk) "✓" else "Turn On",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (gateOverlayOk) Color(0xFF059669) else Color(0xFFC26D4A)
+                        )
+                    }
+                }
+
+                // Optional: Background & Battery info
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0x99FFFFFF),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color(0xFFEFE4DC), RoundedCornerShape(20.dp))
+                        .clickable {
+                            try {
+                                val intent = Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:${context.packageName}")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                context.startActivity(intent)
+                            } catch (_: Exception) { }
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Optional: Battery & Autostart",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF4A524E)
+                            )
+                            Text(
+                                text = "No restrictions & Autostart ఆన్ చేస్తే బ్యాక్‌గ్రౌండ్‌లో ఆగదు",
+                                fontSize = 11.sp,
+                                color = Color(0xFF78716C)
+                            )
+                        }
+                        Text(
+                            text = "Open",
+                            fontSize = 12.sp,
+                            color = Color(0xFF78716C)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Smart Guided Primary Peach Pill Button (guides to next missing permission automatically)
+            val nextButtonLabel = when {
+                !gateCoreOk -> "Allow Core Permissions"
+                !gateAccOk -> "Turn On Screen Control"
+                !gateOverlayOk -> "Turn On Display Overlay"
+                else -> "Open Aira"
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .fillMaxWidth(0.82f)
+                    .height(54.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(Color(0xFFFAD7C0))
+                    .clickable {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        when {
+                            !gateCoreOk -> requestAllCorePermissionsUpfront()
+                            !gateAccOk -> {
+                                try {
+                                    context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                } catch (_: Exception) { }
+                            }
+                            !gateOverlayOk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M -> {
+                                try {
+                                    val intent = Intent(
+                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
+                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    context.startActivity(intent)
+                                } catch (_: Exception) { }
+                            }
+                            else -> {
+                                showStartupSetupDialog = false
+                            }
+                        }
+                    }
+            ) {
+                Text(
+                    text = nextButtonLabel,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF1F2623)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2991,157 +3289,6 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             },
             confirmButton = {
                 TextButton(onClick = { showMenuDialog = false }) { Text("మూయి") }
-            }
-        )
-    }
-
-    if (showStartupSetupDialog) {
-        val _tick = setupRefreshTick
-        val micOk = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        val contactsOk = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-        val callOk = ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
-        val notifOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        } else true
-        val coreAllOk = micOk && contactsOk && callOk && notifOk
-        val accOk = AiraPointerService.instance != null && _tick >= 0
-        val overlayOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(context) else true
-        val allRequiredOk = coreAllOk && accOk && overlayOk
-
-        AlertDialog(
-            onDismissRequest = {
-                prefs.edit().putBoolean("startup_setup_dismissed", true).apply()
-                showStartupSetupDialog = false
-            },
-            title = { Text("🚀 Aira ఒక్కసారి Setup") },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.verticalScroll(rememberScrollState())
-                ) {
-                    Text(
-                        "ఈ సెట్టింగ్స్ అన్నీ ఒక్కసారి ఆన్ చేస్తే చాలు — మళ్ళీ మళ్ళీ అడగదు.",
-                        fontSize = 12.sp,
-                        color = Color(0xFF57534E)
-                    )
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (coreAllOk) Color(0xFFECFDF5) else Color(0xFFFEF2F2),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = if (coreAllOk) "✅ 1. Core Permissions (Mic, Contacts, Calls, Alerts)" else "⚠️ 1. Core Permissions (Mic, Contacts, Calls, Alerts)",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            if (!coreAllOk) {
-                                TextButton(onClick = { requestAllCorePermissionsUpfront() }) {
-                                    Text("అన్నీ ఒకేసారి Allow చేయండి")
-                                }
-                            }
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (accOk) Color(0xFFECFDF5) else Color(0xFFFEF2F2),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = if (accOk) "✅ 2. Aira Screen Control (Accessibility)" else "⚠️ 2. Aira Screen Control (Accessibility)",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            if (!accOk) {
-                                Text(
-                                    "Scroll, Swipe, Numbers, Search & Typing కోసం అవసరం.",
-                                    fontSize = 11.sp,
-                                    color = Color(0xFF57534E)
-                                )
-                                TextButton(onClick = {
-                                    try {
-                                        context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                    } catch (_: Exception) { }
-                                }) {
-                                    Text("Accessibility Open చేయండి")
-                                }
-                            }
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (overlayOk) Color(0xFFECFDF5) else Color(0xFFFEF3C7),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = if (overlayOk) "✅ 3. Display Over Other Apps (Overlay)" else "⚠️ 3. Display Over Other Apps (Overlay)",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            if (!overlayOk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                                TextButton(onClick = {
-                                    try {
-                                        val intent = Intent(
-                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                            Uri.parse("package:${context.packageName}")
-                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        context.startActivity(intent)
-                                    } catch (_: Exception) { }
-                                }) {
-                                    Text("Overlay Permission ఆన్ చేయండి")
-                                }
-                            }
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFFF3EFEA),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "4. Battery & Background (MIUI/HyperOS)",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                "Battery saver: No restrictions • Autostart: ON • Display pop-up in background: Always allow.",
-                                fontSize = 11.sp,
-                                color = Color(0xFF57534E)
-                            )
-                            TextButton(onClick = {
-                                try {
-                                    val intent = Intent(
-                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                        Uri.parse("package:${context.packageName}")
-                                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    context.startActivity(intent)
-                                } catch (_: Exception) { }
-                            }) {
-                                Text("Aira App Info Open చేయండి")
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    if (allRequiredOk) {
-                        prefs.edit().putBoolean("startup_setup_dismissed", true).apply()
-                        showStartupSetupDialog = false
-                    } else {
-                        prefs.edit().putBoolean("startup_setup_dismissed", true).apply()
-                        showStartupSetupDialog = false
-                    }
-                }) {
-                    Text(if (allRequiredOk) "Done — Start Aira" else "తర్వాత చూస్తాను")
-                }
             }
         )
     }
