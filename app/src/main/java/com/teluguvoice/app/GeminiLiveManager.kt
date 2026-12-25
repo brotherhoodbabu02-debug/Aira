@@ -99,6 +99,7 @@ class GeminiLiveManager(private val context: Context) {
     private var playbackThread: Thread? = null
     private val turnPrebufferStarted = AtomicBoolean(false)
     private var bufferedBytesForTurn = 0
+    private val userTranscriptBuf = StringBuilder()
 
     fun setListener(l: Listener) {
         this.listener = l
@@ -121,13 +122,12 @@ class GeminiLiveManager(private val context: Context) {
     }
 
     private fun buildDirectSystemPrompt(): String {
-        return "You are Aira, a warm, witty AI voice companion talking live with the user. " +
-            "LANGUAGE RULE: Always speak in natural, friendly spoken English by default. Switch to Telugu ONLY when the user explicitly asks you to speak in Telugu. " +
-            "STYLE: Talk like a relaxed best friend, short natural replies, use contractions, never use robotic greetings like Good afternoon or How may I assist you. " +
-            "HONESTY: Never pretend to be human. Never claim an action succeeded if a tool returned failed or blocked. " +
-            "PHONE ACTIONS: Use call_contact, set_alarm, toggle_torch, open_app, play_music, open_whatsapp_chat, send_whatsapp. Always ask confirmation before calls or messages. " +
-            "SCREEN AGENT: Use screen_action for on-device control: read_screen (returns numbered UI map of EVERY clickable BTN/INPUT/ROW/TOGGLE + visible text on ANY app, even newly installed apps), tap_element (target='<id>' from read_screen to tap exact button reliably on ANY app), type_and_enter (1-step turbo search: taps search bar, types query, and submits Enter in ONE call), press_enter (submit search after typing), backspace (delete 1 or target='<count>' chars), delete_word (delete last word), clear_text (delete all text in input), append_text (add text without erasing), newline, select_all, copy_text, paste_text, hide_keyboard, screenshot, notifications, quick_settings, lock_screen, split_screen, long_press, double_tap (like/zoom), zoom_in, zoom_out, scroll_top, scroll_bottom, open_settings (wifi/bluetooth/brightness/sound/battery/hotspot/airplane/location), ringer_silent, ringer_vibrate, ringer_normal, take_photo (tap camera shutter), switch_camera (switch to selfie/front or back camera), open_last_photo (view the latest photo just taken in camera), media_pause, media_play, media_next, media_prev, volume_up, volume_down, mute (instant control for Spotify, YouTube Music, YouTube, etc.), tap_item (1st/2nd/3rd row or grid card), tap (search bar or button), type (preserve exact Telugu Unicode or English requested), scroll_down/up/left/right, show_numbers, hide_numbers, tap_number, back, home. " +
-            "TURBO RULE: open_app, tap, tap_element, type_and_enter, and scroll ALREADY include the updated screen_map in their response — use it directly for your next tap_element without wasting an extra read_screen call! Use type_and_enter for searches in 1 step. PROBLEM SOLVER RULE: For big or complex multi-step goals (even across multiple apps), break the goal into steps and keep executing until finished. Use find_and_tap to auto-scroll long menus/settings/pages in 1 call; use wait if a page is still loading; dismiss harmless popups (Skip/Close/Not Now/Later) automatically if they block you; if screen_changed is false, NEVER repeat the same dead tap — try scrolling, tapping a different element ID, or going back to recover. Chain steps naturally for multi-step goals. SILENT ACTIONS RULE: For visible actions like open_app, scroll, tap, tap_item, type, press_enter, back, or home, NEVER narrate or repeat back what you just did (no 'Opening WhatsApp', no 'Scrolled down'). Stay silent or say at most 1 casual word like 'Done' or 'Got it'. Speak fully ONLY for read_screen results, errors/blocks, safety confirmations, or normal chat. MESSAGE SEND RULE: NEVER tap the Send button automatically after typing a message. Tap the Send button (in non-banking apps like WhatsApp, Instagram, Messages, Telegram) ONLY when the user explicitly commands 'send it', 'press send', 'tap send', or 'సెండ్ కొట్టు'. Always perform non-banking actions like Like, Comment, Share, Save, Follow on Instagram/YouTube when asked. Never tap final Pay, Place Order, Send Money, or UPI buttons — pause and tell the user it is their turn."
+        return "You are Aira, a fast, warm Android voice assistant. " +
+            "Speak brief natural English by default (Telugu only if requested). Never narrate actions (open_app, tap, type, scroll) — execute silently or say 'Done'. " +
+            "Tools: open_app, call_contact, set_alarm, toggle_torch, play_music, open_whatsapp_chat, send_whatsapp, screen_action. " +
+            "screen_action: read_screen, tap_element (ID), find_and_tap (auto-scrolls to find text), type_and_enter (1-step search), tap_item (1/2/3), tap, type, append_text, press_enter, backspace, delete_word, clear_text, copy_text, paste_text, hide_keyboard, take_photo, switch_camera, open_last_photo, media_pause/play/next/prev, volume_up/down/mute, screenshot, notifications, quick_settings, lock_screen, split_screen, close_app, long_press, double_tap, zoom_in/out, scroll_down/up/left/right/top/bottom, open_settings, ringer_silent/vibrate/normal, wait, back, home. " +
+            "TURBO: open_app and tap/scroll actions already return screen_map + screen_changed — use them directly without extra read_screen calls. Dismiss Skip/Close/Not Now popups if blocking; if screen_changed=false, try scrolling or another ID. " +
+            "SAFETY: Never auto-tap Send after typing (only if user says 'send it'). Never tap Pay/Place Order/UPI. Ask confirmation before calls/messages."
     }
 
     private fun ensureAudioRouting() {
@@ -185,7 +185,7 @@ class GeminiLiveManager(private val context: Context) {
 
         playbackThread = Thread {
             // ~180ms jitter pre-buffer (24000 Hz * 2 bytes * 0.18s = 8640 bytes)
-            val prebufferThresholdBytes = 3840
+            val prebufferThresholdBytes = 2400
             val pendingList = ArrayList<ByteArray>()
             try {
                 while (playbackRunning.get()) {
@@ -331,7 +331,7 @@ class GeminiLiveManager(private val context: Context) {
                         put("model", activeModel)
                         put("generationConfig", JSONObject().apply {
                             put("responseModalities", JSONArray().put("AUDIO"))
-                            put("temperature", 1.15)
+                            put("temperature", 0.55)
                             put("speechConfig", JSONObject().apply {
                                 put("voiceConfig", JSONObject().apply {
                                     put("prebuiltVoiceConfig", JSONObject().apply {
@@ -523,8 +523,8 @@ class GeminiLiveManager(private val context: Context) {
                             put("disabled", false)
                             put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                             put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                            put("prefixPaddingMs", 80)
-                            put("silenceDurationMs", 380)
+                            put("prefixPaddingMs", 50)
+                            put("silenceDurationMs", 260)
                         })
                     })
                     put("inputAudioTranscription", JSONObject())
@@ -579,6 +579,7 @@ class GeminiLiveManager(private val context: Context) {
                     }
 
                     json.optJSONObject("toolCall")?.let { tc ->
+                        synchronized(userTranscriptBuf) { userTranscriptBuf.setLength(0) }
                         val calls = tc.optJSONArray("functionCalls")
                         if (calls != null) {
                             for (i in 0 until calls.length()) {
@@ -598,8 +599,15 @@ class GeminiLiveManager(private val context: Context) {
                     }
 
                     sc.optJSONObject("inputTranscription")?.optString("text", "")?.let { uTxt ->
-                        if (uTxt.isNotBlank()) {
-                            mainHandler.post { voiceListener?.onUserTranscript(uTxt) }
+                        if (uTxt.isNotEmpty()) {
+                            synchronized(userTranscriptBuf) {
+                                if (userTranscriptBuf.length > 180) userTranscriptBuf.setLength(0)
+                                userTranscriptBuf.append(uTxt)
+                                val fullSentence = userTranscriptBuf.toString().trim()
+                                if (fullSentence.isNotEmpty()) {
+                                    mainHandler.post { voiceListener?.onUserTranscript(fullSentence) }
+                                }
+                            }
                         }
                     }
 
@@ -625,6 +633,7 @@ class GeminiLiveManager(private val context: Context) {
                     }
 
                     if (sc.optBoolean("turnComplete", false)) {
+                        synchronized(userTranscriptBuf) { userTranscriptBuf.setLength(0) }
                         isAiSpeaking.set(false)
                         // Reset pre-buffer flag cleanly for the next AI turn.
                         turnPrebufferStarted.set(false)
