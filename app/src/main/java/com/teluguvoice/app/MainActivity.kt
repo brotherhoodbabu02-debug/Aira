@@ -228,7 +228,7 @@ private fun buildLiveToolsJson(): JSONArray {
         )
         put(JSONObject()
             .put("name", "screen_action")
-            .put("description", "Full on-device Android screen agent (0 extra cost): read_screen (returns numbered UI map of EVERY clickable BTN/INPUT/ROW/TOGGLE plus visible text on ANY app, even newly installed apps); tap_element (target='<id>' from read_screen); tap_item (target='1'/'2'/'3' for 1st/2nd/3rd list row or grid card); tap (button/search bar label); type (exact Telugu Unicode or English); press_enter (submit search/enter after typing); take_photo (camera shutter); switch_camera (selfie/front or rear camera); open_last_photo (view latest photo taken in camera); media_pause; media_play; media_next; media_prev; volume_up; volume_down; volume_mute (instant control for Spotify, YouTube Music, YouTube, etc.); scroll_down/up/left/right; show_numbers; hide_numbers; tap_number; back; home; recents; hide_pill. Banking/UPI/payment screens are blocked.")
+            .put("description", "Full on-device Android screen agent (0 extra cost): read_screen (returns numbered UI map of EVERY clickable BTN/INPUT/ROW/TOGGLE plus visible text on ANY app, even newly installed apps); tap_element (target='<id>' from read_screen); tap_item (target='1'/'2'/'3' for 1st/2nd/3rd list row or grid card); tap (button/search bar label); type (exact Telugu Unicode or English); press_enter (submit search/enter after typing); backspace (delete 1 or target='<count>' chars on keyboard/text box); delete_word (remove last word); clear_text (delete all text in active input box); append_text (add text without erasing existing text); newline; select_all; copy_text; paste_text; hide_keyboard; screenshot; notifications; quick_settings; lock_screen; split_screen; power_dialog; long_press (target label/ID); double_tap (like post or zoom); zoom_in; zoom_out; scroll_top; scroll_bottom; open_settings (target='wifi'/'bluetooth'/'brightness'/'sound'/'battery'/'hotspot'/'airplane'/'location'); ringer_silent; ringer_vibrate; ringer_normal; take_photo (camera shutter); switch_camera (selfie/front or rear camera); open_last_photo (view latest photo taken in camera); media_pause; media_play; media_next; media_prev; volume_up; volume_down; volume_mute (instant control for Spotify, YouTube Music, YouTube, etc.); scroll_down/up/left/right; show_numbers; hide_numbers; tap_number; back; home; recents; hide_pill. Banking/UPI/payment screens are blocked.")
             .put("parameters", JSONObject()
                 .put("type", "OBJECT")
                 .put("properties", JSONObject()
@@ -1482,6 +1482,9 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         "scroll_down", "scroll_up", "scroll_left", "scroll_right" -> svc.showStatusPill("Scrolling...", android.graphics.Color.parseColor("#38BDF8"))
                         "read_screen", "read", "scan_screen", "screen_text" -> svc.showStatusPill("Scanning screen...", android.graphics.Color.parseColor("#FBBF24"))
                         "press_enter", "enter", "submit" -> svc.showStatusPill("Searching...", android.graphics.Color.parseColor("#34D399"))
+                        "backspace", "delete", "delete_char", "del", "erase" -> svc.showStatusPill("Deleting...", android.graphics.Color.parseColor("#F87171"))
+                        "delete_word", "erase_word" -> svc.showStatusPill("Deleting word...", android.graphics.Color.parseColor("#F87171"))
+                        "clear_text", "delete_all", "erase_all", "clear" -> svc.showStatusPill("Clearing text...", android.graphics.Color.parseColor("#F87171"))
                         "take_photo", "shutter", "capture_photo" -> svc.showStatusPill("Taking photo...", android.graphics.Color.parseColor("#34D399"))
                         "switch_camera", "selfie_camera", "front_camera", "flip_camera" -> svc.showStatusPill("Switching camera...", android.graphics.Color.parseColor("#60A5FA"))
                         "open_last_photo", "open_photo", "view_photo", "latest_photo" -> svc.showStatusPill("Opening photo...", android.graphics.Color.parseColor("#34D399"))
@@ -1593,6 +1596,32 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             lower in listOf("scroll right", "swipe right") -> "scroll_right" to ""
                             lower in listOf("go home", "home", "home screen", "go to home screen", "go to my home screen", "హోమ్") -> "home" to ""
                             lower in listOf("go back", "back", "వెనక్కి") -> "back" to ""
+                            // Instant Keyboard Backspace / Delete / Clear (~5ms)
+                            lower in listOf("backspace", "press backspace", "tap backspace", "delete", "delete letter", "delete last letter", "delete character", "remove letter", "erase", "బ్యాక్‌స్పెస్", "బ్యాక్ స్పేస్", "డిలీట్", "అక్షరం తీసేయి") -> "backspace" to "1"
+                            lower in listOf("delete word", "delete last word", "remove word", "erase word", "పదం తీసేయి") -> "delete_word" to ""
+                            lower in listOf("clear text", "delete all", "delete everything", "clear all", "erase all", "మొత్తం తీసేయి", "అంతా డిలీట్") -> "clear_text" to ""
+                            lower in listOf("select all", "అంతా సెలెక్ట్") -> "select_all" to ""
+                            lower in listOf("copy", "copy text", "copy it", "కాపీ చేయి", "కాపీ") -> "copy_text" to ""
+                            lower in listOf("paste", "paste text", "paste it", "పేస్ట్ చేయి", "పేస్ట్") -> "paste_text" to ""
+                            lower in listOf("hide keyboard", "close keyboard", "కీబోర్డ్ మూసేయి") -> "hide_keyboard" to ""
+                            lower in listOf("new line", "next line", "నెక్స్ట్ లైన్") -> "newline" to ""
+                            // Instant System & Gestures (~5-30ms)
+                            lower in listOf("screenshot", "take screenshot", "take a screenshot", "స్క్రీన్‌షాట్", "స్క్రీన్ షాట్", "స్క్రీన్‌షాట్ తీయి") -> "screenshot" to ""
+                            lower in listOf("notifications", "open notifications", "show notifications", "నోటిఫికేషన్లు") -> "notifications" to ""
+                            lower in listOf("quick settings", "control center", "క్విక్ సెట్టింగ్స్") -> "quick_settings" to ""
+                            lower in listOf("lock phone", "lock screen", "lock my phone", "ఫోన్ లాక్ చేయి", "లాక్ చేయి") -> "lock_screen" to ""
+                            lower in listOf("split screen", "స్ప్లిట్ స్క్రీన్") -> "split_screen" to ""
+                            lower in listOf("double tap", "like post", "like this", "లైక్ కొట్టు") -> "double_tap" to ""
+                            lower in listOf("zoom in", "జూమ్ ఇన్") -> "zoom_in" to ""
+                            lower in listOf("zoom out", "జూమ్ అవుట్") -> "zoom_out" to ""
+                            lower in listOf("scroll to top", "go to top", "పైకి వెళ్ళు") -> "scroll_top" to ""
+                            lower in listOf("scroll to bottom", "go to bottom", "కిందికి వెళ్ళు") -> "scroll_bottom" to ""
+                            lower in listOf("silent mode", "put phone on silent", "సైలెంట్ మోడ్") -> "ringer_silent" to ""
+                            lower in listOf("vibrate mode", "వైబ్రేట్ మోడ్") -> "ringer_vibrate" to ""
+                            lower in listOf("normal mode", "ring mode", "నార్మల్ మోడ్") -> "ringer_normal" to ""
+                            lower in listOf("wifi settings", "open wifi", "వైఫై సెట్టింగ్స్") -> "open_settings" to "wifi"
+                            lower in listOf("bluetooth settings", "open bluetooth", "బ్లూటూత్ సెట్టింగ్స్") -> "open_settings" to "bluetooth"
+                            lower in listOf("brightness settings", "display settings", "బ్రైట్‌నెస్") -> "open_settings" to "brightness"
                             // Instant Camera (~30ms + smart shutter geometry)
                             listOf("click photo", "take photo", "take a photo", "take picture", "take a picture", "capture", "capture photo", "click picture", "photo teeyi", "photo tiyyi", "ఫోటో తీయి", "ఫోటో తియ్యి", "క్లిక్").any { lower == it || lower.contains(it) } && lower.length <= 32 -> "take_photo" to ""
                             lower in listOf("open the photo", "open photo", "view photo", "show photo", "last photo", "ఫోటో చూపించు") -> "open_last_photo" to ""
