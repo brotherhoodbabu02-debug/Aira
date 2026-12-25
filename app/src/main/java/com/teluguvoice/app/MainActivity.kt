@@ -1296,7 +1296,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     val svcNow = AiraPointerService.instance
                     svcNow?.showStatusPill("Opened $appName", android.graphics.Color.parseColor("#34D399"))
                     Thread {
-                        val snap = svcNow?.captureQuickScreenSnapshot(settleMs = 340L, maxChars = 1400).orEmpty()
+                        val snap = svcNow?.captureQuickScreenSnapshot(settleMs = 220L, maxChars = 850).orEmpty()
                         val resp = JSONObject()
                             .put("status", "ok")
                             .put("message", msg)
@@ -1514,8 +1514,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                 "scroll_down", "scroll_up", "scroll_left", "scroll_right", "back"
                             )
                             if (needsAutoSnap) {
-                                val settle = if (actLow in setOf("wait", "wait_loading", "pause_step")) 80L else 200L
-                                val snap = svc.captureQuickScreenSnapshot(settleMs = settle, maxChars = 1400)
+                                val settle = if (actLow in setOf("wait", "wait_loading", "pause_step")) 60L else 120L
+                                val snap = svc.captureQuickScreenSnapshot(settleMs = settle, maxChars = 850)
                                 if (snap.isNotEmpty()) {
                                     respObj.put("screen_map", snap)
                                     val sigAfter = svc.getScreenSignature()
@@ -1589,7 +1589,11 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     val clean = text.trim()
                     if (clean.isEmpty()) return@post
                     val lower = clean.lowercase(Locale.ROOT).replace(Regex("[.,!?]+$"), "").trim()
-                    chatMessages.add(ChatTurn(isUser = true, text = clean))
+                    if (chatMessages.isNotEmpty() && chatMessages.last().isUser && clean.startsWith(chatMessages.last().text, ignoreCase = true)) {
+                        chatMessages[chatMessages.lastIndex] = ChatTurn(isUser = true, text = clean)
+                    } else {
+                        chatMessages.add(ChatTurn(isUser = true, text = clean))
+                    }
 
                     // Stage 26 Hybrid Fast-Path (~30ms instant execution on exact short commands;
                     // everything else flows straight to Gemini Live + Universal UI Map!).
