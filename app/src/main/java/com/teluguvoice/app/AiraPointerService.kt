@@ -411,6 +411,17 @@ class AiraPointerService : AccessibilityService() {
                 val ok = performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN)
                 ok to if (ok) "Toggled split screen." else "Split screen not available here."
             }
+            "close_app", "close_this_app", "exit_app" -> {
+                showStatusPill("Closing app...", Color.parseColor("#F87171"))
+                val openedRecents = performGlobalAction(GLOBAL_ACTION_RECENTS)
+                if (openedRecents) {
+                    try { Thread.sleep(360L) } catch (_: InterruptedException) {}
+                    performSwipe("down")
+                    try { Thread.sleep(220L) } catch (_: InterruptedException) {}
+                    performGlobalAction(GLOBAL_ACTION_HOME)
+                }
+                openedRecents to if (openedRecents) "Closed app." else "Could not close app."
+            }
             "long_press", "press_and_hold", "hold" -> {
                 showStatusPill("Holding...", Color.parseColor("#60A5FA"))
                 performLongPressTarget(target)
