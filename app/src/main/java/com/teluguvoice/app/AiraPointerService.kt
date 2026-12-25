@@ -1256,10 +1256,10 @@ class AiraPointerService : AccessibilityService() {
         while (System.currentTimeMillis() - start < maxWaitMs) {
             val pkg = getActiveAppRoot()?.packageName?.toString().orEmpty().lowercase()
             if (camPkgHints.any { pkg.contains(it) }) {
-                try { Thread.sleep(380L) } catch (_: InterruptedException) {}
+                try { Thread.sleep(220L) } catch (_: InterruptedException) {}
                 return
             }
-            try { Thread.sleep(150L) } catch (_: InterruptedException) {}
+            try { Thread.sleep(90L) } catch (_: InterruptedException) {}
         }
     }
 
