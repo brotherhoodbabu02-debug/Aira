@@ -1705,7 +1705,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             if (hasMic && !AiraSafety.isPhoneLocked(context)) {
                 didAutoStartLive = true
-                delay(450L)
+                delay(200L)
                 startLiveVoiceCall()
             }
         }
