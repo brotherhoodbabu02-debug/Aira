@@ -362,6 +362,10 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
 
     var textInput by remember { mutableStateOf("") }
     var showTypeBar by remember { mutableStateOf(false) }
+    var turboCommandMode by remember {
+        mutableStateOf(prefs.getBoolean("turbo_command_mode", true))
+    }
+    var turboMissionRunning by remember { mutableStateOf(false) }
     var feedbackInput by remember { mutableStateOf("") }
     var sosNumbersInput by remember {
         mutableStateOf(AiraSafety.getSosNumbers(context).joinToString(", "))
@@ -932,6 +936,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 val silentMs = System.currentTimeMillis() - lastSpeechTimeMs
                 if (silentMs >= 30_000L) {
                     handsFreeActive = false
+        turboMissionRunning = false
                     isMuted = false
                     voiceRmsLevel = 0f
                     try { speechRecognizer.stopListening() } catch (_: Exception) { }
@@ -2169,6 +2174,238 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         }
     }
 
+    fun tryLocalTurboFastPath(rawText: String): Boolean {
+        val svc = AiraPointerService.instance ?: return false
+        val lower = rawText.trim().lowercase(Locale.ROOT).replace(Regex("[.,!?]+$"), "").trim()
+        if (lower.isEmpty()) return false
+
+        val directAct: Pair<String, String>? = when {
+            lower in listOf("pause", "pause song", "pause music", "pause the song", "pause it", "stop song", "stop music", "పాజ్", "పాట ఆపు") -> "media_pause" to ""
+            lower in listOf("resume", "resume song", "resume music", "continue song", "play song", "unpause", "మళ్ళీ ప్లే చేయి") -> "media_play" to ""
+            lower in listOf("next song", "skip song", "skip", "next track", "నెక్స్ట్ సాంగ్", "తర్వాత పాట") -> "media_next" to ""
+            lower in listOf("previous song", "prev song", "last song", "previous track", "ముందు పాట") -> "media_prev" to ""
+            lower in listOf("volume up", "increase volume", "louder", "సౌండ్ పెంచు") -> "volume_up" to ""
+            lower in listOf("volume down", "decrease volume", "quieter", "lower volume", "సౌండ్ తగ్గించు") -> "volume_down" to ""
+            lower in listOf("mute", "unmute", "మ్యూట్") -> "volume_mute" to ""
+            lower in listOf("scroll", "scroll down", "swipe up", "next reel", "next video", "scroll again", "కిందికి స్క్రోల్", "కిందికి") -> "scroll_down" to ""
+            lower in listOf("scroll up", "swipe down", "previous reel", "పైకి స్క్రోల్", "పైకి") -> "scroll_up" to ""
+            lower in listOf("scroll left", "swipe left") -> "scroll_left" to ""
+            lower in listOf("scroll right", "swipe right") -> "scroll_right" to ""
+            lower in listOf("go home", "home", "home screen", "హోమ్") -> "home" to ""
+            lower in listOf("go back", "back", "వెనక్కి") -> "back" to ""
+            lower in listOf("backspace", "press backspace", "delete", "delete letter", "erase", "బ్యాక్‌స్పెస్", "డిలీట్") -> "backspace" to "1"
+            lower in listOf("delete word", "delete last word", "పదం తీసేయి") -> "delete_word" to ""
+            lower in listOf("clear text", "delete all", "clear all", "మొత్తం తీసేయి") -> "clear_text" to ""
+            lower in listOf("copy", "copy text", "కాపీ") -> "copy_text" to ""
+            lower in listOf("paste", "paste text", "పేస్ట్") -> "paste_text" to ""
+            lower in listOf("hide keyboard", "close keyboard", "కీబోర్డ్ మూసేయి") -> "hide_keyboard" to ""
+            lower in listOf("screenshot", "take screenshot", "take a screenshot", "స్క్రీన్‌షాట్", "స్క్రీన్‌షాట్ తీయి") -> "screenshot" to ""
+            lower in listOf("notifications", "open notifications", "నోటిఫికేషన్లు") -> "notifications" to ""
+            lower in listOf("quick settings", "control center", "క్విక్ సెట్టింగ్స్") -> "quick_settings" to ""
+            lower in listOf("lock phone", "lock screen", "ఫోన్ లాక్ చేయి") -> "lock_screen" to ""
+            lower in listOf("close app", "close this app", "close it", "exit app", "app close chey", "మూసేయి") -> "close_app" to ""
+            lower in listOf("double tap", "like post", "like this", "లైక్ కొట్టు") -> "double_tap" to ""
+            lower in listOf("zoom in", "జూమ్ ఇన్") -> "zoom_in" to ""
+            lower in listOf("zoom out", "జూమ్ అవుట్") -> "zoom_out" to ""
+            lower in listOf("silent mode", "సైలెంట్ మోడ్") -> "ringer_silent" to ""
+            lower in listOf("vibrate mode", "వైబ్రేట్ మోడ్") -> "ringer_vibrate" to ""
+            lower in listOf("normal mode", "నార్మల్ మోడ్") -> "ringer_normal" to ""
+            listOf("click photo", "take photo", "take a photo", "take picture", "capture", "photo teeyi", "ఫోటో తీయి").any { lower == it || lower.contains(it) } && lower.length <= 30 -> "take_photo" to ""
+            lower in listOf("open photo", "view photo", "last photo", "ఫోటో చూపించు") -> "open_last_photo" to ""
+            listOf("switch camera", "flip camera", "selfie camera", "front camera", "సెల్ఫీ కెమెరా").any { lower == it } -> "switch_camera" to ""
+            else -> null
+        }
+        if (directAct != null) {
+            Thread { svc.executeAction(directAct.first, directAct.second) }.start()
+            AiraSafety.logActivity("⚡ Turbo FastPath: ${directAct.first}")
+            return true
+        }
+
+        // Plain "open <app>" or "search <query> on <app>" (~20ms, zero LLM!)
+        val guards = listOf(" and ", " then ", " after ", " send ", " message ", " call ", " tell ", " book ", " buy ", " pay ", " order ", " tarvata ", " pampu ")
+        val padded = " $lower "
+        if (lower.length in 5..64 && guards.none { padded.contains(it) }) {
+            var cleaned = lower
+            for (pfx in listOf("please ", "hey aira ", "aira ", "ok ", "okay ")) {
+                if (cleaned.startsWith(pfx)) cleaned = cleaned.removePrefix(pfx).trim()
+            }
+            val blocked = listOf("phonepe", "gpay", "paytm", "bhim", "tez", "play store", "vending", "bank", "upi")
+            val notApp = setOf("this", "that", "it", "here", "the", "photo", "notifications", "settings")
+            val openPfx = listOf("open ", "launch ", "start ")
+            val openSfx = listOf(" open chey", " open cheyyi", " open cheyandi", " teruvu", " ఓపెన్ చేయి", " ఓపెన్ చెయ్యి")
+            val appName = (openPfx.firstOrNull { cleaned.startsWith(it) }?.let { cleaned.removePrefix(it).trim() }
+                ?: openSfx.firstOrNull { cleaned.endsWith(it) }?.let { cleaned.removeSuffix(it).trim() })
+                ?.removeSuffix(" app")?.trim()
+            if (appName != null && appName.length in 2..24 && appName.split(" ").size <= 3 && appName !in notApp && blocked.none { appName.contains(it) }) {
+                Thread {
+                    val (opened, _) = openAppSafely(context, appName, safeModeEnabled) { }
+                    if (opened) svc.showStatusPill("Opened $appName", android.graphics.Color.parseColor("#34D399"))
+                }.start()
+                AiraSafety.logActivity("⚡ Turbo Open: $appName")
+                return true
+            }
+            val searchPfx = listOf("search for ", "search ", "find ")
+            val mPfx = searchPfx.firstOrNull { cleaned.startsWith(it) }
+            var appAndQuery: Pair<String, String>? = null
+            if (mPfx != null) {
+                val rest = cleaned.removePrefix(mPfx).trim()
+                val sep = listOf(" on ", " in ").firstOrNull { rest.contains(it) }
+                if (sep != null) {
+                    val idx = rest.lastIndexOf(sep)
+                    val q = rest.substring(0, idx).trim()
+                    val a = rest.substring(idx + sep.length).removeSuffix(" app").trim()
+                    if (q.length in 2..34 && a.length in 2..20 && a !in notApp && blocked.none { a.contains(it) }) {
+                        appAndQuery = a to q
+                    }
+                }
+            } else {
+                val teSfx = listOf(" search chey", " search cheyyi", " search cheyandi", " సెర్చ్ చేయి", " సెర్చ్ చెయ్యి")
+                val mSfx = teSfx.firstOrNull { cleaned.endsWith(it) }
+                if (mSfx != null) {
+                    val body = cleaned.removeSuffix(mSfx).trim()
+                    val loSep = listOf(" lo ", " లో ").firstOrNull { body.contains(it) }
+                    if (loSep != null) {
+                        val idx = body.indexOf(loSep)
+                        val a = body.substring(0, idx).trim()
+                        val q = body.substring(idx + loSep.length).trim()
+                        if (a.length in 2..20 && q.length in 2..34 && a !in notApp && blocked.none { a.contains(it) }) {
+                            appAndQuery = a to q
+                        }
+                    }
+                }
+            }
+            if (appAndQuery != null) {
+                val (appT, qT) = appAndQuery
+                Thread {
+                    val (opened, _) = openAppSafely(context, appT, safeModeEnabled) { }
+                    if (opened) {
+                        try { Thread.sleep(580L) } catch (_: InterruptedException) {}
+                        svc.executeAction("type_and_enter", qT)
+                    }
+                }.start()
+                AiraSafety.logActivity("⚡ Turbo Search: $appT -> $qT")
+                return true
+            }
+        }
+        return false
+    }
+
+    fun runTurboMission(goalText: String) {
+        val cleanGoal = goalText.trim()
+        if (cleanGoal.isEmpty()) return
+        chatMessages.add(ChatTurn(isUser = true, text = cleanGoal))
+
+        if (cleanGoal.lowercase(Locale.ROOT) in listOf("stop", "cancel", "ఆగు", "ఆపు", "stop it")) {
+            endConversation()
+            return
+        }
+
+        // 1. Instant 15ms Zero-LLM Fast-Path
+        if (tryLocalTurboFastPath(cleanGoal)) {
+            statusText = "Done"
+            if (handsFreeActive && !isMuted) {
+                mainHandler.postDelayed({
+                    if (handsFreeActive && !isMuted && !isListening && !turboMissionRunning) {
+                        startListeningRef?.invoke()
+                    }
+                }, 420L)
+            }
+            return
+        }
+
+        // 2. Streaming Multi-Move Turbo Planner (SpaceJump-style, 100% Free Gemini Flash-Lite)
+        val svc = AiraPointerService.instance
+        if (svc == null) {
+            speak("Please turn on Aira Screen Control in Accessibility settings.", addToChat = true)
+            return
+        }
+        AiChatHelper.directApiKey = AiraByokPrefs.getUserApiKey(context)
+        turboMissionRunning = true
+        isThinkingAi = true
+        statusText = "Working..."
+        svc.showStatusPill("⚡ Working...", android.graphics.Color.parseColor("#60A5FA"))
+
+        Thread {
+            val history = mutableListOf<String>()
+            var spokenReply: String? = null
+            try {
+                for (round in 1..6) {
+                    if (!turboMissionRunning) break
+                    val settle = if (round == 1) 0L else 240L
+                    val screenMap = svc.captureQuickScreenSnapshot(settleMs = settle, maxChars = 950)
+                    var roundNeedsNext = false
+                    var roundErr: String? = null
+                    var movesInRound = 0
+
+                    AiChatHelper.streamTurboPlan(
+                        goal = cleanGoal,
+                        screenMap = screenMap,
+                        historySteps = history,
+                        onMove = { act, tgt ->
+                            if (!turboMissionRunning) return@streamTurboPlan
+                            movesInRound++
+                            when (act) {
+                                "open_app" -> {
+                                    val blocked = listOf("phonepe", "gpay", "paytm", "bhim", "tez", "play store", "vending")
+                                    if (blocked.any { tgt.lowercase().contains(it) }) {
+                                        spokenReply = "Payment apps require manual tap."
+                                        history.add("open_app($tgt)=blocked")
+                                    } else {
+                                        val (opened, _) = openAppSafely(context, tgt, safeModeEnabled) { }
+                                        if (opened) {
+                                            svc.showStatusPill("Opened $tgt", android.graphics.Color.parseColor("#34D399"))
+                                            try { Thread.sleep(360L) } catch (_: InterruptedException) {}
+                                        }
+                                        history.add("open_app($tgt)=${if (opened) "ok" else "fail"}")
+                                    }
+                                }
+                                "say" -> {
+                                    if (tgt.isNotBlank()) spokenReply = tgt
+                                }
+                                else -> {
+                                    val (ok, _) = svc.executeAction(act, tgt)
+                                    history.add("$act($tgt)=${if (ok) "ok" else "fail"}")
+                                    if (ok) {
+                                        try { Thread.sleep(140L) } catch (_: InterruptedException) {}
+                                    }
+                                }
+                            }
+                        },
+                        onComplete = { needsNext, err ->
+                            roundNeedsNext = needsNext
+                            roundErr = err
+                        }
+                    )
+                    if (roundErr != null) {
+                        spokenReply = "Network issue: $roundErr"
+                        break
+                    }
+                    if (!roundNeedsNext || movesInRound == 0) break
+                }
+            } finally {
+                mainHandler.post {
+                    turboMissionRunning = false
+                    isThinkingAi = false
+                    svc.showStatusPill("Done", android.graphics.Color.parseColor("#34D399"))
+                    val replyToSpeak = spokenReply
+                    if (!replyToSpeak.isNullOrBlank()) {
+                        statusText = replyToSpeak
+                        speak(replyToSpeak, addToChat = true, allowCloudTts = false)
+                    } else {
+                        statusText = "Done"
+                        if (handsFreeActive && !isMuted) {
+                            mainHandler.postDelayed({
+                                if (handsFreeActive && !isMuted && !isListening && !turboMissionRunning) {
+                                    startListeningRef?.invoke()
+                                }
+                            }, 500L)
+                        }
+                    }
+                }
+            }
+        }.start()
+    }
+
     fun startListening() {
         if (isMuted || liveVoiceActive) return
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
@@ -2180,7 +2417,12 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         stopAllAudio()
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "te-IN")
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (turboCommandMode) "en-IN" else "te-IN")
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            if (turboCommandMode) {
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 520L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 420L)
+            }
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
@@ -2230,7 +2472,11 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val best = matches?.firstOrNull().orEmpty()
                 if (best.isNotEmpty()) {
-                    handleCommand(best)
+                    if (turboCommandMode) {
+                        runTurboMission(best)
+                    } else {
+                        handleCommand(best)
+                    }
                 } else {
                     handsFreeActive = false
                     statusText = "మాట్లాడటానికి గోళం నొక్కండి"
@@ -2952,7 +3198,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         emptyListenRetries = 0
                         if (liveVoiceActive) {
                             liveManager.interruptPlayback()
-                        } else if (realVoiceEnabled && isNetworkAvailable(context)) {
+                        } else if (!turboCommandMode && realVoiceEnabled && isNetworkAvailable(context)) {
                             startLiveVoiceCall()
                         } else if (!handsFreeActive) {
                             handsFreeActive = true
@@ -3050,8 +3296,63 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             }
         }
 
+        // Minimal serene mode switcher: ⚡ Turbo (SpaceJump speed) vs Live Voice
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .padding(bottom = 12.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0x99FFFFFF))
+                .border(1.dp, Color(0xFFEBDCD3), RoundedCornerShape(22.dp))
+                .padding(3.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (turboCommandMode) Color(0xFFFAD7C0) else Color.Transparent)
+                    .clickable {
+                        if (!turboCommandMode) {
+                            if (liveVoiceActive) endConversation()
+                            turboCommandMode = true
+                            prefs.edit().putBoolean("turbo_command_mode", true).apply()
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "⚡ Turbo",
+                    fontSize = 12.sp,
+                    fontWeight = if (turboCommandMode) FontWeight.SemiBold else FontWeight.Normal,
+                    color = Color(0xFF1F2623)
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (!turboCommandMode) Color(0xFFFAD7C0) else Color.Transparent)
+                    .clickable {
+                        if (turboCommandMode) {
+                            if (handsFreeActive || isListening) endConversation()
+                            turboCommandMode = false
+                            prefs.edit().putBoolean("turbo_command_mode", false).apply()
+                        }
+                    }
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "Live Voice",
+                    fontSize = 12.sp,
+                    fontWeight = if (!turboCommandMode) FontWeight.SemiBold else FontWeight.Normal,
+                    color = Color(0xFF1F2623)
+                )
+            }
+        }
+
         // Primary soft-peach pill button (Lumi-style)
-        val isSessionRunning = liveVoiceActive || handsFreeActive || isListening
+        val isSessionRunning = liveVoiceActive || handsFreeActive || isListening || turboMissionRunning
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -3067,7 +3368,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     emptyListenRetries = 0
                     if (isSessionRunning) {
                         endConversation()
-                    } else if (realVoiceEnabled && isNetworkAvailable(context)) {
+                    } else if (!turboCommandMode && realVoiceEnabled && isNetworkAvailable(context)) {
                         startLiveVoiceCall()
                     } else {
                         handsFreeActive = true
