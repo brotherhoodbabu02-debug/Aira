@@ -228,7 +228,7 @@ private fun buildLiveToolsJson(): JSONArray {
         )
         put(JSONObject()
             .put("name", "screen_action")
-            .put("description", "Full on-device Android screen agent (0 extra cost): read_screen (returns numbered UI map of EVERY clickable BTN/INPUT/ROW/TOGGLE plus visible text on ANY app, even newly installed apps); tap_element (target='<id>' from read_screen); tap_item (target='1'/'2'/'3' for 1st/2nd/3rd list row or grid card); tap (button/search bar label); type (exact Telugu Unicode or English); type_and_enter (1-step turbo combo: taps search bar, types query, and submits Enter in one call); press_enter (submit search/enter after typing); backspace (delete 1 or target='<count>' chars on keyboard/text box); delete_word (remove last word); clear_text (delete all text in active input box); append_text (add text without erasing existing text); newline; select_all; copy_text; paste_text; hide_keyboard; screenshot; notifications; quick_settings; lock_screen; split_screen; power_dialog; long_press (target label/ID); double_tap (like post or zoom); zoom_in; zoom_out; scroll_top; scroll_bottom; open_settings (target='wifi'/'bluetooth'/'brightness'/'sound'/'battery'/'hotspot'/'airplane'/'location'); ringer_silent; ringer_vibrate; ringer_normal; take_photo (camera shutter); switch_camera (selfie/front or rear camera); open_last_photo (view latest photo taken in camera); media_pause; media_play; media_next; media_prev; volume_up; volume_down; volume_mute (instant control for Spotify, YouTube Music, YouTube, etc.); scroll_down/up/left/right; show_numbers; hide_numbers; tap_number; back; home; recents; hide_pill. Banking/UPI/payment screens are blocked.")
+            .put("description", "Full on-device Android screen agent (0 extra cost): read_screen (returns numbered UI map of EVERY clickable BTN/INPUT/ROW/TOGGLE plus visible text on ANY app, even newly installed apps); tap_element (target='<id>' from read_screen); find_and_tap (auto-scrolls up to 5 times to find and tap target text on long pages/menus/settings); wait (waits 1.2s when an app/page is still loading and returns fresh screen_map); tap_item (target='1'/'2'/'3' for 1st/2nd/3rd list row or grid card); tap (button/search bar label); type (exact Telugu Unicode or English); type_and_enter (1-step turbo combo: taps search bar, types query, and submits Enter in one call); press_enter (submit search/enter after typing); backspace (delete 1 or target='<count>' chars on keyboard/text box); delete_word (remove last word); clear_text (delete all text in active input box); append_text (add text without erasing existing text); newline; select_all; copy_text; paste_text; hide_keyboard; screenshot; notifications; quick_settings; lock_screen; split_screen; power_dialog; long_press (target label/ID); double_tap (like post or zoom); zoom_in; zoom_out; scroll_top; scroll_bottom; open_settings (target='wifi'/'bluetooth'/'brightness'/'sound'/'battery'/'hotspot'/'airplane'/'location'); ringer_silent; ringer_vibrate; ringer_normal; take_photo (camera shutter); switch_camera (selfie/front or rear camera); open_last_photo (view latest photo taken in camera); media_pause; media_play; media_next; media_prev; volume_up; volume_down; volume_mute (instant control for Spotify, YouTube Music, YouTube, etc.); scroll_down/up/left/right; show_numbers; hide_numbers; tap_number; back; home; recents; hide_pill. Banking/UPI/payment screens are blocked.")
             .put("parameters", JSONObject()
                 .put("type", "OBJECT")
                 .put("properties", JSONObject()
@@ -1487,6 +1487,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         "open_last_photo", "open_photo", "view_photo", "latest_photo" -> svc.showStatusPill("Opening photo...", android.graphics.Color.parseColor("#34D399"))
                     }
                     Thread {
+                        val sigBefore = svc.getScreenSignature()
                         val (ok, replyMsg) = svc.executeAction(action, target)
                         if (ok) {
                             AiraSafety.logActivity("Pointer: $action $target".trim())
@@ -1508,13 +1509,19 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             respObj.put("result", replyMsg)
                             val needsAutoSnap = actLow in setOf(
                                 "tap", "tap_element", "tap_id", "click_id", "tap_item", "tap_number",
+                                "find_and_tap", "scroll_and_tap", "find_tap", "wait", "wait_loading", "pause_step",
                                 "press_enter", "enter", "submit", "type_and_enter", "search_for", "search_query",
                                 "scroll_down", "scroll_up", "scroll_left", "scroll_right", "back"
                             )
                             if (needsAutoSnap) {
-                                val snap = svc.captureQuickScreenSnapshot(settleMs = 200L, maxChars = 1400)
+                                val settle = if (actLow in setOf("wait", "wait_loading", "pause_step")) 80L else 200L
+                                val snap = svc.captureQuickScreenSnapshot(settleMs = settle, maxChars = 1400)
                                 if (snap.isNotEmpty()) {
                                     respObj.put("screen_map", snap)
+                                    val sigAfter = svc.getScreenSignature()
+                                    if (sigBefore.isNotEmpty() && sigAfter.isNotEmpty()) {
+                                        respObj.put("screen_changed", sigAfter != sigBefore)
+                                    }
                                 }
                             }
                         } else {
