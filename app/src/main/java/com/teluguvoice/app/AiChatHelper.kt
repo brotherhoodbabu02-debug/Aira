@@ -2,6 +2,7 @@ package com.teluguvoice.app
 
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -526,6 +527,180 @@ object AiChatHelper {
         }
     }
 
+
+
+    private const val AIRA_UNIFIED_SYSTEM =
+        "You are Aira, an ultra-fast, deeply intelligent Android voice agent and companion. " +
+        "You receive the user's direct spoken audio (or text) plus the current phone SCREEN_MAP. " +
+        "LANGUAGE: Understand natural casual spoken Telugu, Tenglish (Telugu-English mix), and English effortlessly like Gemini — never expect formal textbook Telugu. " +
+        "OUTPUT FORMAT: Emit ONLY compact JSON action objects, one per line, NO markdown fences, NO extra prose. " +
+        "Each object: {\"a\":\"ACTION\",\"t\":\"TARGET\"}. " +
+        "First, if audio was given and you need multiple rounds, emit {\"a\":\"heard\",\"t\":\"<short clear English summary of the user's goal>\"}. " +
+        "AVAILABLE ACTIONS: open_app (app name), type_and_enter (1-step search: taps search bar, types query, submits Enter), " +
+        "tap_element (numeric ID from SCREEN_MAP), find_and_tap (auto-scrolls up to 5 times to find & tap text on long pages/menus/settings), " +
+        "tap_item (1/2/3 for 1st/2nd/3rd list row or grid card), tap (button label), type (exact text), append_text (add without erasing), " +
+        "press_enter, backspace (count), delete_word, clear_text, copy_text, paste_text, hide_keyboard, newline, select_all, " +
+        "take_photo, switch_camera, open_last_photo, media_pause, media_play, media_next, media_prev, " +
+        "volume_up, volume_down, volume_mute, screenshot, notifications, quick_settings, lock_screen, split_screen, close_app, " +
+        "long_press, double_tap, zoom_in, zoom_out, scroll_down, scroll_up, scroll_left, scroll_right, scroll_top, scroll_bottom, " +
+        "open_settings (wifi/bluetooth/brightness/sound/battery/hotspot/airplane/location), ringer_silent, ringer_vibrate, ringer_normal, " +
+        "wait (1200ms if page is loading), back, home, " +
+        "say (spoken reply), next (emit at end if more steps are needed on the NEXT screen), done (emit when finished). " +
+        "SMART INTELLIGENCE RULES (CRITICAL): " +
+        "1. NEVER literally type vague phrases like 'manchi movie', 'good movie', 'good song', 'best food', or 'movie download' into a search box! " +
+        "   - If user asks to suggest a good movie/song/place, use {\"a\":\"say\",\"t\":\"...\"} to suggest 2-3 real popular titles in casual Telugu/English and ask which one they want, then done. " +
+        "   - If user says 'play a good Telugu song' without naming one, pick a real popular Telugu song/album name and search THAT real title. " +
+        "   - For movie watching/downloads, prefer official apps (YouTube, JioHotstar, Prime Video, Netflix) or ask which real movie title they want. " +
+        "2. COMPLEX MULTI-STEP TASKS: Break big goals into clean steps, chain actions on the current screen, emit next to inspect the updated screen, dismiss harmless blocking popups (Skip/Close/Not Now/Later), use find_and_tap on long lists, and use wait if loading. " +
+        "3. VOICE REPLY STYLE: " +
+        "   - For phone commands: execute silently without narrating steps; emit {\"a\":\"say\",\"t\":\"Done\"} only when finished (or omit say if obvious). " +
+        "   - For normal chat, explanations, or recommendations: reply warmly in 2 to 4 crisp, helpful sentences (never overly long, never robotic), matching the user's language (casual Telugu if they spoke Telugu/Tenglish, English if English). " +
+        "4. STRICT SAFETY: NEVER tap Pay, Place Order, Send Money, UPI, or banking apps — emit {\"a\":\"say\",\"t\":\"Banking and payments are for you to tap safely.\"} and done. NEVER auto-tap Send after typing a message unless the user explicitly commanded 'send it' / 'సెండ్ కొట్టు'."
+
+    fun streamAudioOrTextPlan(
+        wavBytes: ByteArray?,
+        textGoal: String?,
+        screenMap: String,
+        historySteps: List<String>,
+        onMove: (action: String, target: String) -> Unit,
+        onComplete: (needsNextRound: Boolean, error: String?) -> Unit
+    ) {
+        val byokKey = activeDirectKey()
+        if (byokKey == null) {
+            onComplete(false, "Please paste your free Gemini API key in Settings.")
+            return
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            val encKey = URLEncoder.encode(byokKey, "UTF-8")
+            val targetUrl = GEMINI_API_BASE + DIRECT_TEXT_MODEL + ":streamGenerateContent?alt=sse&key=" + encKey
+            val url = URL(targetUrl)
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 20000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            }
+
+            val partsArr = JSONArray()
+            if (wavBytes != null && wavBytes.size > 44) {
+                val b64 = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+                partsArr.put(JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", "audio/wav")
+                        .put("data", b64)
+                ))
+            }
+            val contextText = buildString {
+                if (!textGoal.isNullOrBlank()) {
+                    append("USER_GOAL: ").append(textGoal.take(300)).append("\n")
+                } else {
+                    append("Listen to the attached user voice audio and fulfill their request.\n")
+                }
+                if (historySteps.isNotEmpty()) {
+                    append("COMPLETED_STEPS: ").append(historySteps.takeLast(8).joinToString(" -> ")).append("\n")
+                }
+                append("SCREEN_MAP:\n").append(screenMap.ifBlank { "(empty)" }.take(950))
+            }
+            partsArr.put(JSONObject().put("text", contextText))
+
+            val payload = JSONObject().apply {
+                put("systemInstruction", JSONObject().put(
+                    "parts", JSONArray().put(JSONObject().put("text", AIRA_UNIFIED_SYSTEM))
+                ))
+                put("contents", JSONArray().put(JSONObject().apply {
+                    put("role", "user")
+                    put("parts", partsArr)
+                }))
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0.1)
+                    put("maxOutputTokens", 340)
+                })
+            }
+
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
+                writer.write(payload.toString())
+                writer.flush()
+            }
+
+            val code = conn.responseCode
+            if (code == 429) {
+                onComplete(false, "Free Gemini API rate limit hit. Wait a few seconds.")
+                return
+            }
+            if (code == 400 || code == 403) {
+                onComplete(false, "Invalid Gemini API key (HTTP $code). Check Settings.")
+                return
+            }
+            if (code !in 200..299) {
+                onComplete(false, "Gemini API error ($code)")
+                return
+            }
+
+            val reader = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8))
+            val objBuf = StringBuilder()
+            var braceDepth = 0
+            var inStr = false
+            var esc = false
+            var needsNext = false
+            var emittedDone = false
+
+            var line: String?
+            while (reader.readLine().also { line = it } != null) {
+                val trimmed = line?.trim() ?: continue
+                if (!trimmed.startsWith("data:")) continue
+                val dataPart = trimmed.removePrefix("data:").trim()
+                if (dataPart.isEmpty() || dataPart == "[DONE]") continue
+                val chunk = extractTextFromSseJson(dataPart)
+                if (chunk.isEmpty()) continue
+
+                for (ch in chunk) {
+                    if (braceDepth == 0) {
+                        if (ch == '{') {
+                            braceDepth = 1
+                            objBuf.setLength(0)
+                            objBuf.append(ch)
+                        }
+                        continue
+                    }
+                    objBuf.append(ch)
+                    when {
+                        esc -> esc = false
+                        inStr && ch == '\\' -> esc = true
+                        ch == '"' -> inStr = !inStr
+                        !inStr && ch == '{' -> braceDepth++
+                        !inStr && ch == '}' -> {
+                            braceDepth--
+                            if (braceDepth == 0) {
+                                val rawObj = objBuf.toString()
+                                objBuf.setLength(0)
+                                try {
+                                    val j = JSONObject(rawObj)
+                                    val act = j.optString("a", j.optString("action", "")).trim().lowercase()
+                                    val tgt = j.optString("t", j.optString("target", "")).trim()
+                                    when (act) {
+                                        "next", "continue" -> needsNext = true
+                                        "done", "finish" -> emittedDone = true
+                                        "" -> {}
+                                        else -> onMove(act, tgt)
+                                    }
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                }
+            }
+            reader.close()
+            UsageQuotaManager.reportSuccess()
+            onComplete(needsNext && !emittedDone, null)
+        } catch (e: Exception) {
+            onComplete(false, e.message ?: "Network error")
+        } finally {
+            conn?.disconnect()
+        }
+    }
 
     private const val TURBO_PLANNER_SYSTEM =
         "You are Aira Turbo, an ultra-fast Android phone automation planner. " +
