@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.location.LocationManager
 import android.media.AudioAttributes
@@ -321,6 +322,12 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     var didAutoStartLive by remember { mutableStateOf(false) }
 
     var statusText by remember { mutableStateOf("మాట్లాడటానికి గోళం నొక్కండి") }
+    var offlineModeEnabled by remember { mutableStateOf(prefs.getBoolean("offline_speech_mode", false)) }
+    var lastPartialText by remember { mutableStateOf("") }
+    var lastPartialTimeMs by remember { mutableLongStateOf(0L) }
+    var lastActionLatencyMs by remember { mutableLongStateOf(-1L) }
+    var earlyExecutedThisTurn by remember { mutableStateOf(false) }
+    var earlyExecRunnable by remember { mutableStateOf<Runnable?>(null) }
     var isListening by remember { mutableStateOf(false) }
     var isSpeaking by remember { mutableStateOf(false) }
     var isThinkingAi by remember { mutableStateOf(false) }
@@ -1026,8 +1033,10 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     val contactsPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) speak("కాంటాక్ట్స్ అనుమతి వచ్చింది. మళ్ళీ చెప్పండి.")
-        else speak("కాంటాక్ట్స్ అనుమతి ఇవ్వలేదు.")
+        if (granted) {
+            AiraDeviceCache.refreshContactsAsync(context)
+            speak("కాంటాక్ట్స్ అనుమతి వచ్చింది. మళ్ళీ చెప్పండి.")
+        } else speak("కాంటాక్ట్స్ అనుమతి ఇవ్వలేదు.")
     }
 
     val callPermissionLauncher = rememberLauncherForActivityResult(
@@ -1042,6 +1051,11 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
         setupRefreshTick++
+        if (results[Manifest.permission.READ_CONTACTS] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+        ) {
+            AiraDeviceCache.refreshContactsAsync(context)
+        }
         val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (micGranted) {
@@ -2400,12 +2414,6 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                     mainHandler.post {
                                         chatMessages.add(ChatTurn(isUser = true, text = tgt))
                                     }
-                                    // FAST-FIX: simple commands run the moment we know what was said, without waiting for the plan.
-                                    if (round == 1 && wavBytes != null && !didAnyPhoneAction && tryLocalTurboFastPath(tgt)) {
-                                        didAnyPhoneAction = true
-                                        spokenReply = "Done"
-                                        turboMissionRunning = false
-                                    }
                                 }
                                 return@streamAudioOrTextPlan
                             }
@@ -2648,7 +2656,31 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         }.start()
     }
 
-    val partialFastFired = remember { BooleanArray(1) }
+    fun matchSafeEarlyPartial(rawText: String): Pair<String, String>? {
+        if (pendingAction != null || isDeviceLocked(context)) return null
+        val lower = rawText.trim().lowercase(Locale.ROOT).replace(Regex("[.,!?]+$"), "").trim()
+        if (lower.length < 4 || lower.length > 42) return null
+        val forbidden = listOf("call", "alarm", "message", "sms", "whatsapp", "send", "pay", "buy", "order", "upi", "bank", "transfer", "కాల్", "అలారం", "మెసేజ్", "పంపు", "పే")
+        val padded = " $lower "
+        if (forbidden.any { padded.contains(" $it ") || lower.startsWith("$it ") }) return null
+
+        val torchOn = setOf("torch on", "turn on torch", "flashlight on", "turn on flashlight", "light on", "టార్చ్ ఆన్", "టార్చ్ ఆన్ చేయి", "లైట్ ఆన్")
+        val torchOff = setOf("torch off", "turn off torch", "flashlight off", "turn off flashlight", "light off", "టార్చ్ ఆఫ్", "టార్చ్ ఆఫ్ చేయి", "లైట్ ఆఫ్")
+        if (lower in torchOn) return "torch_on" to ""
+        if (lower in torchOff) return "torch_off" to ""
+
+        val openPfx = listOf("open ", "launch ")
+        val openSfx = listOf(" open chey", " open cheyyi", " open cheyandi", " ఓపెన్ చేయి", " ఓపెన్ చెయ్యి")
+        val candidateRaw = openPfx.firstOrNull { lower.startsWith(it) }?.let { lower.removePrefix(it).trim() }
+            ?: openSfx.firstOrNull { lower.endsWith(it) }?.let { lower.removeSuffix(it).trim() }
+            ?: return null
+        val cand = CommandHelper.teluguToEnglish(candidateRaw).lowercase(Locale.ROOT).removeSuffix(" app").trim()
+        val blockedApps = listOf("phonepe", "gpay", "paytm", "bhim", "tez", "play store", "bank", "upi")
+        if (cand.isEmpty() || blockedApps.any { cand.contains(it) }) return null
+        val exactApp = AiraDeviceCache.apps.firstOrNull { it.labelLow == cand }
+        if (exactApp != null) return "open_app" to exactApp.label
+        return null
+    }
 
     fun startListening() {
         if (isMuted || liveVoiceActive) return
@@ -2659,21 +2691,21 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             return
         }
         stopAllAudio()
-        partialFastFired[0] = false
+        earlyExecRunnable?.let { mainHandler.removeCallbacks(it) }
+        earlyExecRunnable = null
+        earlyExecutedThisTurn = false
+        lastPartialText = ""
+        lastPartialTimeMs = 0L
+
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, if (turboCommandMode) "en-IN" else "te-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            if (turboCommandMode) {
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 520L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 420L)
-            }
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-            if (!turboCommandMode) {
-                // FAST-FIX: these used to run for turbo mode too and overwrote the short 520/420 ms values above.
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1100L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 700L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 500L)
+            if (offlineModeEnabled) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             }
         }
         speechRecognizer.setRecognitionListener(object : RecognitionListener {
@@ -2697,8 +2729,16 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 Log.d("AiraLatency", "End of speech detected")
             }
             override fun onError(error: Int) {
+                earlyExecRunnable?.let { mainHandler.removeCallbacks(it) }
+                earlyExecRunnable = null
                 isListening = false
                 voiceRmsLevel = 0f
+                if ((error == 12 || error == 13) && offlineModeEnabled) {
+                    offlineModeEnabled = false
+                    prefs.edit().putBoolean("offline_speech_mode", false).apply()
+                    speak("Telugu offline pack ledu. Offline mode off chesanu — Settings lo Telugu offline speech pack download cheyyandi.", addToChat = true, allowCloudTts = false)
+                    return
+                }
                 emptyListenRetries++
                 val canRetry = handsFreeActive && !liveVoiceActive && !isMuted && !isSpeaking && !isThinkingAi && emptyListenRetries <= 2
                 if (canRetry) {
@@ -2713,13 +2753,22 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 }
             }
             override fun onResults(results: Bundle?) {
+                earlyExecRunnable?.let { mainHandler.removeCallbacks(it) }
+                earlyExecRunnable = null
                 isListening = false
                 voiceRmsLevel = 0f
+                if (earlyExecutedThisTurn) {
+                    earlyExecutedThisTurn = false
+                    return
+                }
                 emptyListenRetries = 0
                 sttDoneTimeMs = System.currentTimeMillis()
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val best = matches?.firstOrNull().orEmpty()
                 if (best.isNotEmpty()) {
+                    if (lastPartialTimeMs > 0L) {
+                        lastActionLatencyMs = (System.currentTimeMillis() - lastPartialTimeMs).coerceAtLeast(0L)
+                    }
                     if (turboCommandMode) {
                         runTurboMission(best)
                     } else {
@@ -2731,14 +2780,34 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 }
             }
             override fun onPartialResults(partialResults: Bundle?) {
-                // FAST-FIX: run harmless exact-match commands (back, home, scroll, volume, pause...) while still hearing.
-                if (!turboCommandMode || partialFastFired[0]) return
-                val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                if (p.isNotBlank() && tryInstantPartialQuickCommand(p)) {
-                    partialFastFired[0] = true
-                    try { speechRecognizer.cancel() } catch (_: Exception) { }
-                    isListening = false
-                    statusText = "Done"
+                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+                if (partial.isEmpty() || earlyExecutedThisTurn) return
+                val now = System.currentTimeMillis()
+                lastPartialTimeMs = now
+                if (partial != lastPartialText) {
+                    lastPartialText = partial
+                    earlyExecRunnable?.let { mainHandler.removeCallbacks(it) }
+                    earlyExecRunnable = null
+                    val safeMatch = matchSafeEarlyPartial(partial)
+                    if (safeMatch != null) {
+                        val captured = partial
+                        val task = Runnable {
+                            if (!earlyExecutedThisTurn && lastPartialText == captured) {
+                                earlyExecutedThisTurn = true
+                                isListening = false
+                                voiceRmsLevel = 0f
+                                try { speechRecognizer.cancel() } catch (_: Exception) { }
+                                lastActionLatencyMs = (System.currentTimeMillis() - lastPartialTimeMs).coerceAtLeast(0L)
+                                when (safeMatch.first) {
+                                    "torch_on" -> toggleTorch(context, true) { speak(it, addToChat = true) }
+                                    "torch_off" -> toggleTorch(context, false) { speak(it, addToChat = true) }
+                                    "open_app" -> openAppSafely(context, safeMatch.second, safeModeEnabled) { speak(it, addToChat = true) }
+                                }
+                            }
+                        }
+                        earlyExecRunnable = task
+                        mainHandler.postDelayed(task, 350L)
+                    }
                 }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -2747,6 +2816,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     }
 
     LaunchedEffect(Unit) {
+        AiraDeviceCache.warmAllAsync(context)
         startListeningRef = { startListening() }
     }
 
@@ -3552,6 +3622,14 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         modifier = Modifier.fillMaxWidth(0.86f)
                     )
                 }
+                if (lastActionLatencyMs >= 0L) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "⚡ ${lastActionLatencyMs} ms",
+                        fontSize = 11.sp,
+                        color = Color(0xFF7B8580)
+                    )
+                }
             }
         }
 
@@ -3881,6 +3959,20 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     ) {
                         Text("🎙️ Live Real Voice (Despina)")
                         Switch(checked = realVoiceEnabled, onCheckedChange = { realVoiceEnabled = it })
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("📶 Offline mode")
+                        Switch(
+                            checked = offlineModeEnabled,
+                            onCheckedChange = { enabled ->
+                                offlineModeEnabled = enabled
+                                prefs.edit().putBoolean("offline_speech_mode", enabled).apply()
+                            }
+                        )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -4774,7 +4866,7 @@ private fun executePendingAction(
             val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
                 putExtra(AlarmClock.EXTRA_HOUR, action.hour)
                 putExtra(AlarmClock.EXTRA_MINUTES, action.minute)
-                putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+                putExtra(AlarmClock.EXTRA_SKIP_UI, true)
             }
             context.startActivity(intent)
             AiraSafety.logActivity("${action.hour}:${action.minute} కి అలారం పెట్టాను")
@@ -4857,10 +4949,101 @@ private fun getBestLocationLink(context: Context): String {
     }
 }
 
+private object AiraDeviceCache {
+    data class CachedApp(val label: String, val labelLow: String, val labelCompact: String, val pkg: String)
+
+    @Volatile var apps: List<CachedApp> = emptyList()
+    @Volatile var contacts: List<ContactMatch> = emptyList()
+    @Volatile var torchCameraId: String? = null
+    @Volatile private var appsLoaded = false
+    @Volatile private var contactsLoaded = false
+
+    fun warmAllAsync(context: Context) {
+        val appCtx = context.applicationContext
+        Thread {
+            loadTorchIdSync(appCtx)
+            loadAppsSync(appCtx)
+            loadContactsSync(appCtx)
+        }.start()
+    }
+
+    fun refreshContactsAsync(context: Context) {
+        val appCtx = context.applicationContext
+        Thread {
+            contactsLoaded = false
+            loadContactsSync(appCtx)
+        }.start()
+    }
+
+    fun loadTorchIdSync(context: Context): String? {
+        torchCameraId?.let { return it }
+        return try {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val id = cm.cameraIdList.firstOrNull { cid ->
+                cm.getCameraCharacteristics(cid).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: cm.cameraIdList.firstOrNull()
+            torchCameraId = id
+            id
+        } catch (_: Exception) { null }
+    }
+
+    fun loadAppsSync(context: Context): List<CachedApp> {
+        if (appsLoaded && apps.isNotEmpty()) return apps
+        return try {
+            val pm = context.packageManager
+            val launcherIntent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
+            val list = pm.queryIntentActivities(launcherIntent, 0).mapNotNull { ri ->
+                val labelRaw = ri.loadLabel(pm).toString().trim()
+                val labelLow = labelRaw.lowercase(Locale.ROOT)
+                val labelCompact = labelLow.replace(Regex("[^a-z0-9]"), "")
+                if (labelCompact.isEmpty()) null
+                else CachedApp(labelRaw, labelLow, labelCompact, ri.activityInfo.packageName)
+            }
+            apps = list
+            appsLoaded = true
+            list
+        } catch (_: Exception) { apps }
+    }
+
+    fun loadContactsSync(context: Context): List<ContactMatch> {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return emptyList()
+        }
+        if (contactsLoaded && contacts.isNotEmpty()) return contacts
+        val list = mutableListOf<ContactMatch>()
+        try {
+            val cursor = context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER
+                ),
+                null,
+                null,
+                null
+            )
+            cursor?.use { cur ->
+                val nameIdx = cur.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val numIdx = cur.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                while (cur.moveToNext()) {
+                    val name = cur.getString(nameIdx).orEmpty().trim()
+                    val phone = cur.getString(numIdx).orEmpty().trim()
+                    if (name.isNotEmpty() && phone.isNotEmpty()) {
+                        list.add(ContactMatch(name, phone))
+                    }
+                }
+            }
+            contacts = list
+            contactsLoaded = true
+        } catch (_: Exception) { }
+        return contacts
+    }
+}
+
 private fun toggleTorch(context: Context, turnOn: Boolean, speak: (String) -> Unit) {
     try {
         val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val camId = cm.cameraIdList.firstOrNull() ?: return
+        val camId = AiraDeviceCache.torchCameraId ?: AiraDeviceCache.loadTorchIdSync(context) ?: return
         cm.setTorchMode(camId, turnOn)
         speak(AiraPhrases.torchToggled(turnOn))
     } catch (_: Exception) {
@@ -5050,15 +5233,14 @@ private fun openAppSafely(
         }
     }
 
-    // 3. Universal Launcher App Search (exact, contains, prefix, and fuzzy Levenshtein match)
-    val launcherIntent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
-    val apps = pm.queryIntentActivities(launcherIntent, 0)
+    // 3. Universal Launcher App Search using cached apps list
+    val apps = AiraDeviceCache.apps.ifEmpty { AiraDeviceCache.loadAppsSync(context) }
     data class AppCandidate(val score: Int, val label: String, val pkg: String)
     val scored = mutableListOf<AppCandidate>()
-    for (ri in apps) {
-        val labelRaw = ri.loadLabel(pm).toString().trim()
-        val labelLow = labelRaw.lowercase()
-        val labelCompact = labelLow.replace(Regex("[^a-z0-9]"), "")
+    for (app in apps) {
+        val labelRaw = app.label
+        val labelLow = app.labelLow
+        val labelCompact = app.labelCompact
         if (labelCompact.isEmpty() || qCompact.isEmpty()) continue
         val score = when {
             labelLow == q || labelCompact == qCompact -> 100
@@ -5071,7 +5253,7 @@ private fun openAppSafely(
             else -> 0
         }
         if (score > 0) {
-            scored.add(AppCandidate(score, labelRaw, ri.activityInfo.packageName))
+            scored.add(AppCandidate(score, labelRaw, app.pkg))
         }
     }
 
@@ -5177,23 +5359,11 @@ private fun findContacts(context: Context, query: String): List<ContactMatch> {
     val aliases = expandContactAliases(qKey)
     val phoneticAliases = aliases.map { phoneticIndianKey(it) }.filter { it.length >= 2 }.distinct()
 
-    val cursor = context.contentResolver.query(
-        ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
-        arrayOf(
-            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-            ContactsContract.CommonDataKinds.Phone.NUMBER
-        ),
-        null,
-        null,
-        null
-    )
-    cursor?.use { c ->
-        val nameIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
-        val numIdx = c.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
-        while (c.moveToNext()) {
-            val name = c.getString(nameIdx).orEmpty().trim()
-            val phone = c.getString(numIdx).orEmpty().trim()
-            if (name.isEmpty() || phone.isEmpty()) continue
+    val cachedContacts = AiraDeviceCache.contacts.ifEmpty { AiraDeviceCache.loadContactsSync(context) }
+    for (entry in cachedContacts) {
+        val name = entry.name
+        val phone = entry.phone
+        if (name.isEmpty() || phone.isEmpty()) continue
             val nameLower = name.lowercase()
             val nameKey = normalizeContactKey(nameLower)
             val wordKeys = nameLower.split(Regex("[\\s._-]+")).map { normalizeContactKey(it) }.filter { it.isNotEmpty() }
@@ -5245,7 +5415,6 @@ private fun findContacts(context: Context, query: String): List<ContactMatch> {
                     }
                 }
             }
-        }
     }
     return when {
         exactMatches.isNotEmpty() -> exactMatches
