@@ -596,10 +596,16 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
 
         val durationMs = (pcmBytes.size.toLong() * 1000L) / 48000L
         audioDoneJob = scope.launch {
-            delay(durationMs + 350L)
+            delay(durationMs + 120L)
             isSpeaking = false
             lastSpeechTimeMs = System.currentTimeMillis()
-            if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening) {
+            if (silentVadEngine.isRunning()) {
+                if (handsFreeActive && !isMuted && !isCountingDown) {
+                    statusText = "Listening..."
+                    isListening = true
+                    silentVadEngine.setPaused(false)
+                }
+            } else if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening) {
                 startListeningRef?.invoke()
             }
         }
@@ -2315,7 +2321,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         if (wavBytes == null && !textGoal.isNullOrBlank()) {
             chatMessages.add(ChatTurn(isUser = true, text = textGoal.trim()))
             if (tryLocalTurboFastPath(textGoal.trim())) {
-                statusText = "Done"
+                speak("Done", addToChat = false, allowCloudTts = true)
                 return
             }
         }
@@ -2335,11 +2341,13 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             try {
                 for (round in 1..12) {
                     if (!turboMissionRunning) break
-                    val settle = if (round == 1) 0L else 160L
+                    val settle = if (round == 1) 0L else 110L
                     val screenMap = svc.captureQuickScreenSnapshot(settleMs = settle, maxChars = 680)
                     var roundNeedsNext = false
                     var roundErr: String? = null
                     var movesInRound = 0
+                    var didSearchEnter = false
+                    var didSimpleOpen = false
 
                     AiChatHelper.streamAudioOrTextPlan(
                         wavBytes = if (round == 1) wavBytes else null,
@@ -2368,8 +2376,9 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                     } else {
                                         val (opened, _) = openAppSafely(context, tgt, safeModeEnabled) { }
                                         if (opened) {
+                                            didSimpleOpen = true
                                             svc.showStatusPill("Opened $tgt", android.graphics.Color.parseColor("#34D399"))
-                                            try { Thread.sleep(320L) } catch (_: InterruptedException) {}
+                                            try { Thread.sleep(250L) } catch (_: InterruptedException) {}
                                         }
                                         history.add("open_app($tgt)=${if (opened) "ok" else "fail"}")
                                     }
@@ -2382,7 +2391,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                     val (ok, _) = svc.executeAction(act, tgt)
                                     history.add("$act($tgt)=${if (ok) "ok" else "fail"}")
                                     if (ok) {
-                                        try { Thread.sleep(130L) } catch (_: InterruptedException) {}
+                                        if (act == "type_and_enter") didSearchEnter = true
+                                        try { Thread.sleep(90L) } catch (_: InterruptedException) {}
                                     }
                                 }
                             }
@@ -2396,6 +2406,11 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         spokenReply = roundErr
                         break
                     }
+                    // SpaceJump Early-Stop: stop right away once search results appear or a single open completes
+                    val goalLower = resolvedGoal.lowercase()
+                    val needsFollowUpTap = listOf("play", "tap", "click", "open first", "first", "second", "send", "message", "buy", "order", "book", "download", "add").any { goalLower.contains(it) }
+                    if (didSearchEnter && !needsFollowUpTap) break
+                    if (didSimpleOpen && movesInRound == 1 && goalLower.isNotBlank() && goalLower.split(" ").size <= 4 && !needsFollowUpTap && !goalLower.contains("search") && !goalLower.contains("lo ") && !goalLower.contains("and") && !goalLower.contains("then")) break
                     if (!roundNeedsNext || movesInRound == 0) break
                 }
             } finally {
@@ -2408,7 +2423,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     val finalSay = spokenReply ?: if (didAnyPhoneAction) "Done" else null
                     if (!finalSay.isNullOrBlank()) {
                         statusText = finalSay
-                        speak(finalSay, addToChat = true, allowCloudTts = false)
+                        speak(finalSay, addToChat = true, allowCloudTts = true)
                     } else if (silentVadEngine.isRunning()) {
                         statusText = "Listening..."
                         isListening = true
@@ -2427,6 +2442,17 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         }
         AiChatHelper.directApiKey = keyNow
         AiChatHelper.warmConnection()
+        if (LocalVoiceCache.getCachedPcmBytes(context, "Done") == null) {
+            scope.launch(Dispatchers.IO) {
+                try {
+                    val res = AiChatHelper.previewVoice("Done", selectedVoiceName, "CALM")
+                    if (res is AiResult.Success && res.audioBase64.isNotEmpty()) {
+                        val pcm = Base64.decode(res.audioBase64, Base64.DEFAULT)
+                        if (pcm.size > 100) LocalVoiceCache.savePcmBytes(context, "Done", pcm)
+                    }
+                } catch (_: Exception) { }
+            }
+        }
         stopAllAudio()
         liveManager.disconnect()
         handsFreeActive = true
