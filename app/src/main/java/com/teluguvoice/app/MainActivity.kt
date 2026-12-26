@@ -2506,39 +2506,22 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             mainHandler.post { endConversation() }
         }
         AiraPointerService.instance?.showStatusPill("Listening", android.graphics.Color.parseColor("#60A5FA"))
-        fun startAudioFallback() {
-            silentVadEngine.start(
-                onRmsLevel = { lvl -> voiceRmsLevel = lvl },
-                onSpeechStart = {
-                    isListening = true
-                    statusText = "Hearing you..."
-                    AiChatHelper.warmConnection()
-                },
-                onSpeechClipReady = { wavBytes ->
-                    runUnifiedMission(wavBytes = wavBytes, textGoal = null)
-                },
-                onError = { errMsg ->
-                    isListening = false
-                    handsFreeActive = false
-                    statusText = errMsg
-                }
-            )
-        }
-        silentFastSpeech.start(
+        silentFastSpeech.stop()
+        // 100% beep-free AudioRecord VAD (same zero-beep foundation as SpaceJump Build 139 MicFrames + GeminiEar)
+        silentVadEngine.start(
             onRmsLevel = { lvl -> voiceRmsLevel = lvl },
-            onVoiceStart = {
+            onSpeechStart = {
                 isListening = true
                 statusText = "Hearing you..."
                 AiChatHelper.warmConnection()
             },
-            onPartialQuickCheck = { partialText ->
-                tryInstantPartialQuickCommand(partialText)
+            onSpeechClipReady = { wavBytes ->
+                runUnifiedMission(wavBytes = wavBytes, textGoal = null)
             },
-            onFinalText = { spokenText ->
-                runUnifiedMission(wavBytes = null, textGoal = spokenText)
-            },
-            onFallbackToAudio = {
-                if (handsFreeActive) startAudioFallback()
+            onError = { errMsg ->
+                isListening = false
+                handsFreeActive = false
+                statusText = errMsg
             }
         )
     }
