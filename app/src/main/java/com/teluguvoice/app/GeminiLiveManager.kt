@@ -938,7 +938,7 @@ class SilentVoiceVadEngine(private val context: Context) {
                         noiseFloor = noiseFloor * 0.96 + rms * 0.04
                     }
                     preRoll.addLast(frameCopy)
-                    while (preRoll.size > 12) preRoll.removeFirst()
+                    while (preRoll.size > 10) preRoll.removeFirst()
 
                     if (rms >= startThreshold) {
                         inSpeech = true
@@ -958,9 +958,9 @@ class SilentVoiceVadEngine(private val context: Context) {
                         silentFrames++
                     }
 
-                    // End of utterance: ~240ms silence (12 frames) OR max 10 seconds (500 frames)
+                    // End of utterance: ~200ms silence (10 frames) OR max 10 seconds (500 frames)
                     val totalFrames = speechFrames + silentFrames
-                    if (silentFrames >= 12 || totalFrames >= 500) {
+                    if (silentFrames >= 10 || totalFrames >= 500) {
                         val rawPcm = speechStream.toByteArray()
                         val validSpeech = speechFrames >= 8 && rawPcm.size >= 6400
                         inSpeech = false
