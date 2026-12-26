@@ -402,7 +402,6 @@ object AiChatHelper {
         voiceName: String = UsageQuotaManager.DEFAULT_VOICE_NAME,
         mood: String = "CALM"
     ): AiResult {
-        var conn: HttpURLConnection? = null
         val byokKey = activeDirectKey()
         return try {
             val targetUrl = if (byokKey != null) {
@@ -410,15 +409,6 @@ object AiChatHelper {
                 GEMINI_API_BASE + DIRECT_TTS_MODEL + ":generateContent?key=" + encKey
             } else {
                 WORKER_URL
-            }
-
-            val url = URL(targetUrl)
-            conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 9000
-                readTimeout = 20000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             }
 
             val payload = if (byokKey != null) {
@@ -444,45 +434,44 @@ object AiChatHelper {
                 }
             }
 
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
-                writer.write(payload.toString())
-                writer.flush()
-            }
+            val req = Request.Builder()
+                .url(targetUrl)
+                .post(payload.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build()
 
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            if (code == 429) {
-                return AiResult.Error("Daily Gemini voice limit reached.", isRateLimit = true)
-            }
-            if (code !in 200..299) return AiResult.Error("HTTP $code")
+            turboHttp.newCall(req).execute().use { resp ->
+                val code = resp.code
+                val body = resp.body?.string() ?: ""
+                if (code == 429) {
+                    return AiResult.Error("Daily Gemini voice limit reached.", isRateLimit = true)
+                }
+                if (code !in 200..299) return AiResult.Error("HTTP $code")
 
-            if (byokKey != null) {
-                val audio = extractAudioBase64FromResponse(body)
-                return if (audio.isNotEmpty()) {
+                if (byokKey != null) {
+                    val audio = extractAudioBase64FromResponse(body)
+                    return if (audio.isNotEmpty()) {
+                        UsageQuotaManager.reportSuccess()
+                        AiResult.Success(text = text, audioBase64 = audio)
+                    } else {
+                        AiResult.Error("No audio returned from TTS")
+                    }
+                }
+
+                val json = JSONObject(body)
+                val audio = json.optString("audioBase64", "")
+                val ttsStatus = json.optInt("status", 200)
+                if (audio.isNotEmpty()) {
                     UsageQuotaManager.reportSuccess()
                     AiResult.Success(text = text, audioBase64 = audio)
+                } else if (ttsStatus == 429) {
+                    UsageQuotaManager.report429RateLimit()
+                    AiResult.Error("Daily Gemini voice limit reached.", isRateLimit = true)
                 } else {
-                    AiResult.Error("No audio returned from TTS")
+                    AiResult.Error("TTS error ($ttsStatus)")
                 }
-            }
-
-            val json = JSONObject(body)
-            val audio = json.optString("audioBase64", "")
-            val ttsStatus = json.optInt("status", 200)
-            if (audio.isNotEmpty()) {
-                UsageQuotaManager.reportSuccess()
-                AiResult.Success(text = text, audioBase64 = audio)
-            } else if (ttsStatus == 429) {
-                UsageQuotaManager.report429RateLimit()
-                AiResult.Error("Daily Gemini voice limit reached.", isRateLimit = true)
-            } else {
-                AiResult.Error("TTS error ($ttsStatus)")
             }
         } catch (e: Exception) {
             AiResult.Error(e.message ?: "Network error")
-        } finally {
-            conn?.disconnect()
         }
     }
 
@@ -563,6 +552,7 @@ object AiChatHelper {
         "Actions: open_app, type_and_enter (1-step search), tap_element (ID), find_and_tap (auto-scrolls), tap_item (1/2/3), tap, type, append_text, press_enter, backspace, delete_word, clear_text, copy_text, paste_text, hide_keyboard, take_photo, switch_camera, open_last_photo, media_pause/play/next/prev, volume_up/down/mute, screenshot, notifications, quick_settings, lock_screen, split_screen, close_app, long_press, double_tap, zoom_in/out, scroll_down/up/left/right/top/bottom, open_settings, ringer_silent/vibrate/normal, wait, back, home, say, next (if more steps on next screen), done. " +
         "SMART: NEVER type vague phrases like 'manchi movie' or 'good song' into search — if asked to suggest, use say with 2-3 real titles; if asked to play a good song, search a real popular title; prefer official apps for movies. " +
         "Dismiss Skip/Close/Not Now popups if blocking. " +
+        "EARLY STOP: NEVER emit next once search results appear or a single open_app/back/home/scroll/volume/media command finishes. " +
         "REPLY: Commands silent + short say 'Done' at end (or omit). Normal chat: 2-4 natural crisp sentences in user's language (casual Telugu or English). " +
         "SAFETY: Never tap Pay/Place Order/UPI/banking apps, never auto-tap Send unless explicitly asked."
 
