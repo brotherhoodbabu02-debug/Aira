@@ -23,6 +23,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -504,7 +505,7 @@ class GeminiLiveManager(private val context: Context) {
                     put("model", activeModel)
                     put("generationConfig", JSONObject().apply {
                         put("responseModalities", JSONArray().put("AUDIO"))
-                        put("temperature", 1.15)
+                        put("temperature", 0.65)
                         put("speechConfig", JSONObject().apply {
                             put("voiceConfig", JSONObject().apply {
                                 put("prebuiltVoiceConfig", JSONObject().apply {
@@ -518,15 +519,17 @@ class GeminiLiveManager(private val context: Context) {
                             "parts", JSONArray().put(JSONObject().put("text", buildDirectSystemPrompt()))
                         ))
                     }
-                    put("realtimeInputConfig", JSONObject().apply {
-                        put("automaticActivityDetection", JSONObject().apply {
-                            put("disabled", false)
-                            put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
-                            put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
-                            put("prefixPaddingMs", 50)
-                            put("silenceDurationMs", 260)
+                    if (!directApiKey.isNullOrBlank()) {
+                        put("realtimeInputConfig", JSONObject().apply {
+                            put("automaticActivityDetection", JSONObject().apply {
+                                put("disabled", false)
+                                put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
+                                put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
+                                put("prefixPaddingMs", 60)
+                                put("silenceDurationMs", 320)
+                            })
                         })
-                    })
+                    }
                     put("inputAudioTranscription", JSONObject())
                     put("outputAudioTranscription", JSONObject())
                     put("contextWindowCompression", JSONObject().apply {
@@ -804,5 +807,234 @@ class GeminiLiveManager(private val context: Context) {
 
     fun disconnect() {
         stopVoiceSession()
+    }
+}
+
+
+/**
+ * Stage 39: Zero-Beep Silent Background Voice Engine (AudioRecord + Adaptive RMS VAD).
+ * - Replaces Android SpeechRecognizer completely -> ZERO "tuung tuung" system beep EVER!
+ * - Works continuously in the background across ALL apps when HandsFreeMicService is active.
+ * - Captures 16kHz mono PCM, cuts cleanly after ~360ms silence, and emits a valid WAV clip
+ *   straight to Gemini Flash-Lite (direct audio understanding for casual Telugu, Tenglish, & English).
+ */
+class SilentVoiceVadEngine(private val context: Context) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val running = AtomicBoolean(false)
+    private val paused = AtomicBoolean(false)
+    private var workerThread: Thread? = null
+    private var audioRecord: AudioRecord? = null
+    private var aec: AcousticEchoCanceler? = null
+    private var ns: NoiseSuppressor? = null
+
+    fun isRunning(): Boolean = running.get()
+
+    fun setPaused(pause: Boolean) {
+        paused.set(pause)
+    }
+
+    @SuppressLint("MissingPermission")
+    fun start(
+        onRmsLevel: (Float) -> Unit,
+        onSpeechStart: () -> Unit,
+        onSpeechClipReady: (ByteArray) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        stop()
+        val sampleRate = 16000
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        )
+        val frameShorts = 320 // 20ms @ 16kHz
+        val frameBytes = frameShorts * 2
+        val rec = try {
+            AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf.coerceAtLeast(frameBytes * 8)
+            )
+        } catch (e: Exception) {
+            mainHandler.post { onError("Mic init error: ${e.message}") }
+            return
+        }
+        if (rec.state != AudioRecord.STATE_INITIALIZED) {
+            try { rec.release() } catch (_: Throwable) {}
+            mainHandler.post { onError("Mic could not initialize.") }
+            return
+        }
+        try {
+            if (AcousticEchoCanceler.isAvailable()) {
+                aec = AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
+            }
+            if (NoiseSuppressor.isAvailable()) {
+                ns = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
+            }
+        } catch (_: Throwable) {}
+
+        audioRecord = rec
+        running.set(true)
+        paused.set(false)
+        rec.startRecording()
+
+        workerThread = Thread {
+            val pcmBuf = ByteArray(frameBytes)
+            val preRoll = ArrayDeque<ByteArray>() // keep last 12 frames (240ms) so first syllable is never clipped
+            val speechStream = ByteArrayOutputStream(32000)
+            var inSpeech = false
+            var speechFrames = 0
+            var silentFrames = 0
+            var noiseFloor = 420.0
+            var rmsReportTick = 0
+
+            while (running.get()) {
+                val nRead = try {
+                    rec.read(pcmBuf, 0, pcmBuf.size)
+                } catch (_: Throwable) {
+                    -1
+                }
+                if (nRead <= 0) continue
+
+                if (paused.get()) {
+                    if (inSpeech) {
+                        inSpeech = false
+                        speechFrames = 0
+                        silentFrames = 0
+                        speechStream.reset()
+                    }
+                    preRoll.clear()
+                    continue
+                }
+
+                // Compute 16-bit PCM RMS
+                var sumSq = 0.0
+                var i = 0
+                val samples = nRead / 2
+                while (i + 1 < nRead) {
+                    val lo = pcmBuf[i].toInt() and 0xFF
+                    val hi = pcmBuf[i + 1].toInt()
+                    val s = (hi shl 8) or lo
+                    sumSq += s.toDouble() * s.toDouble()
+                    i += 2
+                }
+                val rms = if (samples > 0) kotlin.math.sqrt(sumSq / samples) else 0.0
+
+                rmsReportTick++
+                if (rmsReportTick % 3 == 0) {
+                    val norm = ((rms - 200.0) / 3600.0).toFloat().coerceIn(0f, 1f)
+                    mainHandler.post { onRmsLevel(norm) }
+                }
+
+                val frameCopy = pcmBuf.copyOf(nRead)
+                val startThreshold = (noiseFloor * 2.35).coerceIn(680.0, 2600.0)
+                val keepThreshold = (noiseFloor * 1.65).coerceIn(480.0, 1900.0)
+
+                if (!inSpeech) {
+                    // Track ambient noise floor gently when quiet
+                    if (rms < startThreshold) {
+                        noiseFloor = noiseFloor * 0.96 + rms * 0.04
+                    }
+                    preRoll.addLast(frameCopy)
+                    while (preRoll.size > 12) preRoll.removeFirst()
+
+                    if (rms >= startThreshold) {
+                        inSpeech = true
+                        speechFrames = 1
+                        silentFrames = 0
+                        speechStream.reset()
+                        for (pr in preRoll) speechStream.write(pr)
+                        preRoll.clear()
+                        mainHandler.post { onSpeechStart() }
+                    }
+                } else {
+                    speechStream.write(frameCopy)
+                    if (rms >= keepThreshold) {
+                        speechFrames++
+                        silentFrames = 0
+                    } else {
+                        silentFrames++
+                    }
+
+                    // End of utterance: ~360ms silence (18 frames) OR max 11 seconds (550 frames)
+                    val totalFrames = speechFrames + silentFrames
+                    if (silentFrames >= 18 || totalFrames >= 550) {
+                        val rawPcm = speechStream.toByteArray()
+                        val validSpeech = speechFrames >= 10 && rawPcm.size >= 8000
+                        inSpeech = false
+                        speechFrames = 0
+                        silentFrames = 0
+                        speechStream.reset()
+                        if (validSpeech) {
+                            val wav = buildWav16kMono(rawPcm)
+                            paused.set(true)
+                            mainHandler.post { onSpeechClipReady(wav) }
+                        }
+                    }
+                }
+            }
+        }.apply {
+            name = "AiraSilentVad"
+            start()
+        }
+    }
+
+    fun stop() {
+        running.set(false)
+        paused.set(false)
+        try { audioRecord?.stop() } catch (_: Throwable) {}
+        try { aec?.release() } catch (_: Throwable) {}
+        try { ns?.release() } catch (_: Throwable) {}
+        try { audioRecord?.release() } catch (_: Throwable) {}
+        aec = null
+        ns = null
+        audioRecord = null
+        workerThread = null
+    }
+
+    private fun buildWav16kMono(pcm: ByteArray): ByteArray {
+        val sampleRate = 16000
+        val channels = 1
+        val bitsPerSample = 16
+        val byteRate = sampleRate * channels * bitsPerSample / 8
+        val dataSize = pcm.size
+        val totalSize = 36 + dataSize
+        val header = ByteArray(44)
+        // RIFF
+        header[0] = 'R'.code.toByte(); header[1] = 'I'.code.toByte(); header[2] = 'F'.code.toByte(); header[3] = 'F'.code.toByte()
+        writeIntLE(header, 4, totalSize)
+        // WAVE
+        header[8] = 'W'.code.toByte(); header[9] = 'A'.code.toByte(); header[10] = 'V'.code.toByte(); header[11] = 'E'.code.toByte()
+        // fmt
+        header[12] = 'f'.code.toByte(); header[13] = 'm'.code.toByte(); header[14] = 't'.code.toByte(); header[15] = ' '.code.toByte()
+        writeIntLE(header, 16, 16)
+        writeShortLE(header, 20, 1) // PCM
+        writeShortLE(header, 22, channels)
+        writeIntLE(header, 24, sampleRate)
+        writeIntLE(header, 28, byteRate)
+        writeShortLE(header, 32, channels * bitsPerSample / 8)
+        writeShortLE(header, 34, bitsPerSample)
+        // data
+        header[36] = 'd'.code.toByte(); header[37] = 'a'.code.toByte(); header[38] = 't'.code.toByte(); header[39] = 'a'.code.toByte()
+        writeIntLE(header, 40, dataSize)
+
+        val out = ByteArray(44 + dataSize)
+        System.arraycopy(header, 0, out, 0, 44)
+        System.arraycopy(pcm, 0, out, 44, dataSize)
+        return out
+    }
+
+    private fun writeIntLE(buf: ByteArray, offset: Int, v: Int) {
+        buf[offset] = (v and 0xFF).toByte()
+        buf[offset + 1] = ((v ushr 8) and 0xFF).toByte()
+        buf[offset + 2] = ((v ushr 16) and 0xFF).toByte()
+        buf[offset + 3] = ((v ushr 24) and 0xFF).toByte()
+    }
+
+    private fun writeShortLE(buf: ByteArray, offset: Int, v: Int) {
+        buf[offset] = (v and 0xFF).toByte()
+        buf[offset + 1] = ((v ushr 8) and 0xFF).toByte()
     }
 }
