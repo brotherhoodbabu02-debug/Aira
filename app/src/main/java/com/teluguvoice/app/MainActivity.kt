@@ -2335,8 +2335,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             try {
                 for (round in 1..12) {
                     if (!turboMissionRunning) break
-                    val settle = if (round == 1) 0L else 220L
-                    val screenMap = svc.captureQuickScreenSnapshot(settleMs = settle, maxChars = 950)
+                    val settle = if (round == 1) 0L else 160L
+                    val screenMap = svc.captureQuickScreenSnapshot(settleMs = settle, maxChars = 680)
                     var roundNeedsNext = false
                     var roundErr: String? = null
                     var movesInRound = 0
@@ -2426,6 +2426,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             return
         }
         AiChatHelper.directApiKey = keyNow
+        AiChatHelper.warmConnection()
         stopAllAudio()
         liveManager.disconnect()
         handsFreeActive = true
@@ -2445,6 +2446,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             onSpeechStart = {
                 isListening = true
                 statusText = "Hearing you..."
+                AiChatHelper.warmConnection()
             },
             onSpeechClipReady = { wavBytes ->
                 runUnifiedMission(wavBytes = wavBytes, textGoal = null)
