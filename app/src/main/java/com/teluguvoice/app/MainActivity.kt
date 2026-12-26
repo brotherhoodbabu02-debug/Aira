@@ -447,6 +447,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
 
     val liveManager = remember { GeminiLiveManager(context) }
     val silentVadEngine = remember { SilentVoiceVadEngine(context) }
+    val silentFastSpeech = remember { SilentFastSpeechListener(context) }
     val speechRecognizer = remember { SpeechRecognizer.createSpeechRecognizer(context) }
     var startListeningRef by remember { mutableStateOf<(() -> Unit)?>(null) }
     var processNextQueueRef by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -486,13 +487,15 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             if (utteranceId == "aira_stream_chunk") return@post
                             isSpeaking = false
                             lastSpeechTimeMs = System.currentTimeMillis()
-                            if (silentVadEngine.isRunning()) {
+                            if (silentFastSpeech.isRunning() || silentVadEngine.isRunning()) {
                                 mainHandler.postDelayed({
-                                    if (silentVadEngine.isRunning() && !isSpeaking && !turboMissionRunning) {
-                                        silentVadEngine.setPaused(false)
+                                    if (!isSpeaking && !turboMissionRunning && handsFreeActive && !isMuted) {
+                                        if (silentFastSpeech.isRunning()) silentFastSpeech.setPaused(false)
+                                        if (silentVadEngine.isRunning()) silentVadEngine.setPaused(false)
+                                        statusText = "Listening..."
                                         isListening = true
                                     }
-                                }, 180L)
+                                }, 120L)
                             }
                         }
                     }
@@ -599,11 +602,12 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             delay(durationMs + 120L)
             isSpeaking = false
             lastSpeechTimeMs = System.currentTimeMillis()
-            if (silentVadEngine.isRunning()) {
+            if (silentFastSpeech.isRunning() || silentVadEngine.isRunning()) {
                 if (handsFreeActive && !isMuted && !isCountingDown) {
                     statusText = "Listening..."
                     isListening = true
-                    silentVadEngine.setPaused(false)
+                    if (silentFastSpeech.isRunning()) silentFastSpeech.setPaused(false)
+                    if (silentVadEngine.isRunning()) silentVadEngine.setPaused(false)
                 }
             } else if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening) {
                 startListeningRef?.invoke()
@@ -1095,6 +1099,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         isListening = false
         stopAllAudio()
         turboMissionRunning = false
+        silentFastSpeech.stop()
         silentVadEngine.stop()
         liveManager.disconnect()
         AiraPointerService.instance?.hideStatusPill()
@@ -1272,7 +1277,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         processNextQueueRef = { processNextQueuedCommand() }
         AiraPointerService.onStopAgentClicked = {
             mainHandler.post {
-                silentVadEngine.stop()
+                silentFastSpeech.stop()
+        silentVadEngine.stop()
             liveManager.disconnect()
                 AiraPointerService.instance?.hideStatusPill()
             }
@@ -2186,37 +2192,64 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         }
     }
 
+    fun tryInstantPartialQuickCommand(rawPartial: String): Boolean {
+        val svc = AiraPointerService.instance ?: return false
+        val lower = rawPartial.trim().lowercase(Locale.ROOT).replace(Regex("[.,!?]+$"), "").trim()
+        if (lower.isEmpty() || lower.length > 26) return false
+        val quickAct: Pair<String, String>? = when (lower) {
+            "go back", "back", "venakki", "back vellu", "వెనక్కి" -> "back" to ""
+            "go home", "home screen", "home ki vellu", "హోమ్" -> "home" to ""
+            "scroll down", "swipe up", "next reel", "next video", "kindiki", "kindiki scroll", "కిందికి" -> "scroll_down" to ""
+            "scroll up", "swipe down", "previous reel", "paiki", "paiki scroll", "పైకి" -> "scroll_up" to ""
+            "pause", "pause music", "pause song", "stop music", "pata aapu", "పాజ్" -> "media_pause" to ""
+            "next song", "skip song", "next track" -> "media_next" to ""
+            "previous song", "prev song" -> "media_prev" to ""
+            "volume up", "louder", "sound penchu", "volume penchu" -> "volume_up" to ""
+            "volume down", "quieter", "lower volume", "sound tagginchu", "volume tagginchu" -> "volume_down" to ""
+            "close app", "close this app", "app close chey", "idi close chey" -> "close_app" to ""
+            "take screenshot", "screenshot", "screenshot teeyi" -> "screenshot" to ""
+            else -> null
+        }
+        if (quickAct != null) {
+            Thread { svc.executeAction(quickAct.first, quickAct.second) }.start()
+            svc.showStatusPill("Done", android.graphics.Color.parseColor("#34D399"))
+            AiraSafety.logActivity("⚡ Instant Partial: ${quickAct.first}")
+            return true
+        }
+        return false
+    }
+
     fun tryLocalTurboFastPath(rawText: String): Boolean {
         val svc = AiraPointerService.instance ?: return false
         val lower = rawText.trim().lowercase(Locale.ROOT).replace(Regex("[.,!?]+$"), "").trim()
         if (lower.isEmpty()) return false
 
         val directAct: Pair<String, String>? = when {
-            lower in listOf("pause", "pause song", "pause music", "pause the song", "pause it", "stop song", "stop music", "పాజ్", "పాట ఆపు") -> "media_pause" to ""
-            lower in listOf("resume", "resume song", "resume music", "continue song", "play song", "unpause", "మళ్ళీ ప్లే చేయి") -> "media_play" to ""
-            lower in listOf("next song", "skip song", "skip", "next track", "నెక్స్ట్ సాంగ్", "తర్వాత పాట") -> "media_next" to ""
+            lower in listOf("pause", "pause song", "pause music", "pause the song", "pause it", "stop song", "stop music", "pata aapu", "పాజ్", "పాట ఆపు") -> "media_pause" to ""
+            lower in listOf("resume", "resume song", "resume music", "continue song", "play song", "unpause", "malli play chey", "మళ్ళీ ప్లే చేయి") -> "media_play" to ""
+            lower in listOf("next song", "skip song", "skip", "next track", "next pata", "నెక్స్ట్ సాంగ్", "తర్వాత పాట") -> "media_next" to ""
             lower in listOf("previous song", "prev song", "last song", "previous track", "ముందు పాట") -> "media_prev" to ""
-            lower in listOf("volume up", "increase volume", "louder", "సౌండ్ పెంచు") -> "volume_up" to ""
-            lower in listOf("volume down", "decrease volume", "quieter", "lower volume", "సౌండ్ తగ్గించు") -> "volume_down" to ""
+            lower in listOf("volume up", "increase volume", "louder", "sound penchu", "volume penchu", "సౌండ్ పెంచు") -> "volume_up" to ""
+            lower in listOf("volume down", "decrease volume", "quieter", "lower volume", "sound tagginchu", "volume tagginchu", "సౌండ్ తగ్గించు") -> "volume_down" to ""
             lower in listOf("mute", "unmute", "మ్యూట్") -> "volume_mute" to ""
-            lower in listOf("scroll", "scroll down", "swipe up", "next reel", "next video", "scroll again", "కిందికి స్క్రోల్", "కిందికి") -> "scroll_down" to ""
-            lower in listOf("scroll up", "swipe down", "previous reel", "పైకి స్క్రోల్", "పైకి") -> "scroll_up" to ""
+            lower in listOf("scroll", "scroll down", "down", "swipe up", "next reel", "next video", "scroll again", "kindiki", "kindiki scroll", "kindiki scroll chey", "కిందికి స్క్రోల్", "కిందికి") -> "scroll_down" to ""
+            lower in listOf("scroll up", "up", "swipe down", "previous reel", "paiki", "paiki scroll", "paiki scroll chey", "పైకి స్క్రోల్", "పైకి") -> "scroll_up" to ""
             lower in listOf("scroll left", "swipe left") -> "scroll_left" to ""
             lower in listOf("scroll right", "swipe right") -> "scroll_right" to ""
-            lower in listOf("go home", "home", "home screen", "హోమ్") -> "home" to ""
-            lower in listOf("go back", "back", "వెనక్కి") -> "back" to ""
+            lower in listOf("go home", "home", "home screen", "home ki vellu", "హోమ్") -> "home" to ""
+            lower in listOf("go back", "back", "venakki", "back vellu", "back po", "వెనక్కి") -> "back" to ""
             lower in listOf("backspace", "press backspace", "delete", "delete letter", "erase", "బ్యాక్‌స్పెస్", "డిలీట్") -> "backspace" to "1"
             lower in listOf("delete word", "delete last word", "పదం తీసేయి") -> "delete_word" to ""
             lower in listOf("clear text", "delete all", "clear all", "మొత్తం తీసేయి") -> "clear_text" to ""
             lower in listOf("copy", "copy text", "కాపీ") -> "copy_text" to ""
             lower in listOf("paste", "paste text", "పేస్ట్") -> "paste_text" to ""
             lower in listOf("hide keyboard", "close keyboard", "కీబోర్డ్ మూసేయి") -> "hide_keyboard" to ""
-            lower in listOf("screenshot", "take screenshot", "take a screenshot", "స్క్రీన్‌షాట్", "స్క్రీన్‌షాట్ తీయి") -> "screenshot" to ""
+            lower in listOf("screenshot", "take screenshot", "take a screenshot", "screenshot teeyi", "స్క్రీన్‌షాట్", "స్క్రీన్‌షాట్ తీయి") -> "screenshot" to ""
             lower in listOf("notifications", "open notifications", "నోటిఫికేషన్లు") -> "notifications" to ""
             lower in listOf("quick settings", "control center", "క్విక్ సెట్టింగ్స్") -> "quick_settings" to ""
-            lower in listOf("lock phone", "lock screen", "ఫోన్ లాక్ చేయి") -> "lock_screen" to ""
-            lower in listOf("close app", "close this app", "close it", "exit app", "app close chey", "మూసేయి") -> "close_app" to ""
-            lower in listOf("double tap", "like post", "like this", "లైక్ కొట్టు") -> "double_tap" to ""
+            lower in listOf("lock phone", "lock screen", "phone lock chey", "ఫోన్ లాక్ చేయి") -> "lock_screen" to ""
+            lower in listOf("close app", "close this app", "close it", "exit", "exit app", "app close chey", "idi close chey", "మూసేయి") -> "close_app" to ""
+            lower in listOf("double tap", "like post", "like this", "like kottu", "లైక్ కొట్టు") -> "double_tap" to ""
             lower in listOf("zoom in", "జూమ్ ఇన్") -> "zoom_in" to ""
             lower in listOf("zoom out", "జూమ్ అవుట్") -> "zoom_out" to ""
             lower in listOf("silent mode", "సైలెంట్ మోడ్") -> "ringer_silent" to ""
@@ -2244,7 +2277,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             val blocked = listOf("phonepe", "gpay", "paytm", "bhim", "tez", "play store", "vending", "bank", "upi")
             val notApp = setOf("this", "that", "it", "here", "the", "photo", "notifications", "settings")
             val openPfx = listOf("open ", "launch ", "start ")
-            val openSfx = listOf(" open chey", " open cheyyi", " open cheyandi", " teruvu", " ఓపెన్ చేయి", " ఓపెన్ చెయ్యి")
+            val openSfx = listOf(" open chey", " open cheyyi", " open cheyandi", " open cheyu", " open chesey", " open cheseyi", " teruvu", " teravu", " ఓపెన్ చేయి", " ఓపెన్ చెయ్యి")
             val appName = (openPfx.firstOrNull { cleaned.startsWith(it) }?.let { cleaned.removePrefix(it).trim() }
                 ?: openSfx.firstOrNull { cleaned.endsWith(it) }?.let { cleaned.removeSuffix(it).trim() })
                 ?.removeSuffix(" app")?.trim()
@@ -2271,7 +2304,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     }
                 }
             } else {
-                val teSfx = listOf(" search chey", " search cheyyi", " search cheyandi", " సెర్చ్ చేయి", " సెర్చ్ చెయ్యి")
+                val teSfx = listOf(" search chey", " search cheyyi", " search cheyandi", " search cheyu", " pettu", " chudu", " vetuku", " సెర్చ్ చేయి", " సెర్చ్ చెయ్యి")
                 val mSfx = teSfx.firstOrNull { cleaned.endsWith(it) }
                 if (mSfx != null) {
                     val body = cleaned.removeSuffix(mSfx).trim()
@@ -2288,6 +2321,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             }
             if (appAndQuery != null) {
                 val (appT, qT) = appAndQuery
+                val vagueQueries = listOf("manchi movie", "good movie", "best movie", "manchi song", "good song", "best song", "nice movie", "nice song")
+                if (vagueQueries.any { qT.contains(it) }) return false
                 Thread {
                     val (opened, _) = openAppSafely(context, appT, safeModeEnabled) { }
                     if (opened) {
@@ -2306,18 +2341,20 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         val svc = AiraPointerService.instance
         if (svc == null) {
             speak("Please turn on Aira Screen Control in Accessibility settings.", addToChat = true, allowCloudTts = false)
+            if (silentFastSpeech.isRunning()) silentFastSpeech.setPaused(false)
             if (silentVadEngine.isRunning()) silentVadEngine.setPaused(false)
             return
         }
         val keyNow = AiraByokPrefs.getUserApiKey(context).trim()
         if (keyNow.length < 10) {
             speak("Please paste your free Gemini API key in Settings.", addToChat = true, allowCloudTts = false)
+            if (silentFastSpeech.isRunning()) silentFastSpeech.setPaused(false)
             if (silentVadEngine.isRunning()) silentVadEngine.setPaused(false)
             return
         }
         AiChatHelper.directApiKey = keyNow
 
-        // If text goal was typed, check 15ms zero-LLM local Fast-Path first!
+        // SpaceJump-speed 20ms zero-LLM local Fast-Path (works for BOTH voice text & typed text!)
         if (wavBytes == null && !textGoal.isNullOrBlank()) {
             chatMessages.add(ChatTurn(isUser = true, text = textGoal.trim()))
             if (tryLocalTurboFastPath(textGoal.trim())) {
@@ -2326,6 +2363,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             }
         }
 
+        silentFastSpeech.setPaused(true)
         silentVadEngine.setPaused(true)
         isListening = false
         turboMissionRunning = true
@@ -2424,10 +2462,11 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     if (!finalSay.isNullOrBlank()) {
                         statusText = finalSay
                         speak(finalSay, addToChat = true, allowCloudTts = true)
-                    } else if (silentVadEngine.isRunning()) {
+                    } else if (silentFastSpeech.isRunning() || silentVadEngine.isRunning()) {
                         statusText = "Listening..."
                         isListening = true
-                        silentVadEngine.setPaused(false)
+                        if (silentFastSpeech.isRunning()) silentFastSpeech.setPaused(false)
+                        if (silentVadEngine.isRunning()) silentVadEngine.setPaused(false)
                     }
                 }
             }
@@ -2467,20 +2506,39 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             mainHandler.post { endConversation() }
         }
         AiraPointerService.instance?.showStatusPill("Listening", android.graphics.Color.parseColor("#60A5FA"))
-        silentVadEngine.start(
+        fun startAudioFallback() {
+            silentVadEngine.start(
+                onRmsLevel = { lvl -> voiceRmsLevel = lvl },
+                onSpeechStart = {
+                    isListening = true
+                    statusText = "Hearing you..."
+                    AiChatHelper.warmConnection()
+                },
+                onSpeechClipReady = { wavBytes ->
+                    runUnifiedMission(wavBytes = wavBytes, textGoal = null)
+                },
+                onError = { errMsg ->
+                    isListening = false
+                    handsFreeActive = false
+                    statusText = errMsg
+                }
+            )
+        }
+        silentFastSpeech.start(
             onRmsLevel = { lvl -> voiceRmsLevel = lvl },
-            onSpeechStart = {
+            onVoiceStart = {
                 isListening = true
                 statusText = "Hearing you..."
                 AiChatHelper.warmConnection()
             },
-            onSpeechClipReady = { wavBytes ->
-                runUnifiedMission(wavBytes = wavBytes, textGoal = null)
+            onPartialQuickCheck = { partialText ->
+                tryInstantPartialQuickCommand(partialText)
             },
-            onError = { errMsg ->
-                isListening = false
-                handsFreeActive = false
-                statusText = errMsg
+            onFinalText = { spokenText ->
+                runUnifiedMission(wavBytes = null, textGoal = spokenText)
+            },
+            onFallbackToAudio = {
+                if (handsFreeActive) startAudioFallback()
             }
         )
     }
@@ -2761,6 +2819,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         }
         lifecycleOwner?.lifecycle?.addObserver(resumeObserver)
         onDispose {
+            silentFastSpeech.stop()
+            silentVadEngine.stop()
             liveVoiceActive = false
             handsFreeActive = false
             try { context.unregisterReceiver(stopReceiver) } catch (_: Exception) { }
@@ -3460,7 +3520,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     enabled = !isThinkingAi,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (silentVadEngine.isRunning() || handsFreeActive || liveVoiceActive) {
+                        if (silentFastSpeech.isRunning() || silentVadEngine.isRunning() || handsFreeActive || liveVoiceActive) {
                             endConversation()
                         } else {
                             startSilentVoiceAgent()
@@ -3552,7 +3612,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         }
 
         // Primary soft-peach pill button (Lumi-style)
-        val isSessionRunning = silentVadEngine.isRunning() || liveVoiceActive || handsFreeActive || isListening || turboMissionRunning
+        val isSessionRunning = silentFastSpeech.isRunning() || silentVadEngine.isRunning() || liveVoiceActive || handsFreeActive || isListening || turboMissionRunning
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
