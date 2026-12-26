@@ -556,6 +556,9 @@ object AiChatHelper {
         "REPLY: Commands silent + short say 'Done' at end (or omit). Normal chat: 2-4 natural crisp sentences in user's language (casual Telugu or English). " +
         "SAFETY: Never tap Pay/Place Order/UPI/banking apps, never auto-tap Send unless explicitly asked."
 
+    @Volatile
+    private var useZeroThinkingBudget: Boolean = true
+
     fun streamAudioOrTextPlan(
         wavBytes: ByteArray?,
         textGoal: String?,
@@ -564,14 +567,25 @@ object AiChatHelper {
         onMove: (action: String, target: String) -> Unit,
         onComplete: (needsNextRound: Boolean, error: String?) -> Unit
     ) {
+        streamAudioOrTextPlanInternal(wavBytes, textGoal, screenMap, historySteps, onMove, onComplete, allowRetry = true)
+    }
+
+    private fun streamAudioOrTextPlanInternal(
+        wavBytes: ByteArray?,
+        textGoal: String?,
+        screenMap: String,
+        historySteps: List<String>,
+        onMove: (action: String, target: String) -> Unit,
+        onComplete: (needsNextRound: Boolean, error: String?) -> Unit,
+        allowRetry: Boolean
+    ) {
         val byokKey = activeDirectKey()
         if (byokKey == null) {
             onComplete(false, "Please paste your free Gemini API key in Settings.")
             return
         }
         try {
-            val encKey = URLEncoder.encode(byokKey, "UTF-8")
-            val targetUrl = GEMINI_API_BASE + DIRECT_TEXT_MODEL + ":streamGenerateContent?alt=sse&key=" + encKey
+            val targetUrl = GEMINI_API_BASE + DIRECT_TEXT_MODEL + ":streamGenerateContent?alt=sse"
 
             val partsArr = JSONArray()
             if (wavBytes != null && wavBytes.size > 44) {
@@ -604,12 +618,16 @@ object AiChatHelper {
                 }))
                 put("generationConfig", JSONObject().apply {
                     put("temperature", 0.0)
-                    put("maxOutputTokens", 260)
+                    put("maxOutputTokens", 240)
+                    if (useZeroThinkingBudget) {
+                        put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                    }
                 })
             }
 
             val req = Request.Builder()
                 .url(targetUrl)
+                .header("x-goog-api-key", byokKey)
                 .header("Accept", "text/event-stream")
                 .post(payload.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
                 .build()
@@ -619,6 +637,14 @@ object AiChatHelper {
                 if (code == 429) {
                     onComplete(false, "Free Gemini API rate limit hit. Wait a few seconds.")
                     return
+                }
+                if (code == 400 && useZeroThinkingBudget && allowRetry) {
+                    val errText = try { resp.body?.string().orEmpty().lowercase() } catch (_: Exception) { "" }
+                    if (errText.contains("thinking")) {
+                        useZeroThinkingBudget = false
+                        streamAudioOrTextPlanInternal(wavBytes, textGoal, screenMap, historySteps, onMove, onComplete, allowRetry = false)
+                        return
+                    }
                 }
                 if (code == 400 || code == 403) {
                     onComplete(false, "Invalid Gemini API key (HTTP $code). Check Settings.")
