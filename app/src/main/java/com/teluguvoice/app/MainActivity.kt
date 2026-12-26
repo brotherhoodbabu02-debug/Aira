@@ -363,7 +363,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     var textInput by remember { mutableStateOf("") }
     var showTypeBar by remember { mutableStateOf(false) }
     var turboCommandMode by remember {
-        mutableStateOf(prefs.getBoolean("turbo_command_mode", true))
+        mutableStateOf(false)
     }
     var turboMissionRunning by remember { mutableStateOf(false) }
     var feedbackInput by remember { mutableStateOf("") }
@@ -446,6 +446,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     var ttsFetchJob by remember { mutableStateOf<Job?>(null) }
 
     val liveManager = remember { GeminiLiveManager(context) }
+    val silentVadEngine = remember { SilentVoiceVadEngine(context) }
     val speechRecognizer = remember { SpeechRecognizer.createSpeechRecognizer(context) }
     var startListeningRef by remember { mutableStateOf<(() -> Unit)?>(null) }
     var processNextQueueRef by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -485,12 +486,13 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             if (utteranceId == "aira_stream_chunk") return@post
                             isSpeaking = false
                             lastSpeechTimeMs = System.currentTimeMillis()
-                            if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening && !isThinkingAi) {
+                            if (silentVadEngine.isRunning()) {
                                 mainHandler.postDelayed({
-                                    if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening && !isSpeaking && !isThinkingAi) {
-                                        startListeningRef?.invoke()
+                                    if (silentVadEngine.isRunning() && !isSpeaking && !turboMissionRunning) {
+                                        silentVadEngine.setPaused(false)
+                                        isListening = true
                                     }
-                                }, 700L)
+                                }, 180L)
                             }
                         }
                     }
@@ -1086,7 +1088,10 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         try { speechRecognizer.cancel() } catch (_: Exception) { }
         isListening = false
         stopAllAudio()
+        turboMissionRunning = false
+        silentVadEngine.stop()
         liveManager.disconnect()
+        AiraPointerService.instance?.hideStatusPill()
         if (alwaysListeningEnabled) {
             try { WakeWordService.resumeAfterLive(context) } catch (_: Exception) { }
         }
@@ -1261,7 +1266,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         processNextQueueRef = { processNextQueuedCommand() }
         AiraPointerService.onStopAgentClicked = {
             mainHandler.post {
-                liveManager.disconnect()
+                silentVadEngine.stop()
+            liveManager.disconnect()
                 AiraPointerService.instance?.hideStatusPill()
             }
         }
@@ -2290,6 +2296,167 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         return false
     }
 
+    fun runUnifiedMission(wavBytes: ByteArray?, textGoal: String?) {
+        val svc = AiraPointerService.instance
+        if (svc == null) {
+            speak("Please turn on Aira Screen Control in Accessibility settings.", addToChat = true, allowCloudTts = false)
+            if (silentVadEngine.isRunning()) silentVadEngine.setPaused(false)
+            return
+        }
+        val keyNow = AiraByokPrefs.getUserApiKey(context).trim()
+        if (keyNow.length < 10) {
+            speak("Please paste your free Gemini API key in Settings.", addToChat = true, allowCloudTts = false)
+            if (silentVadEngine.isRunning()) silentVadEngine.setPaused(false)
+            return
+        }
+        AiChatHelper.directApiKey = keyNow
+
+        // If text goal was typed, check 15ms zero-LLM local Fast-Path first!
+        if (wavBytes == null && !textGoal.isNullOrBlank()) {
+            chatMessages.add(ChatTurn(isUser = true, text = textGoal.trim()))
+            if (tryLocalTurboFastPath(textGoal.trim())) {
+                statusText = "Done"
+                return
+            }
+        }
+
+        silentVadEngine.setPaused(true)
+        isListening = false
+        turboMissionRunning = true
+        isThinkingAi = true
+        statusText = "Thinking..."
+        svc.showStatusPill("Working...", android.graphics.Color.parseColor("#60A5FA"))
+
+        Thread {
+            val history = mutableListOf<String>()
+            var resolvedGoal = textGoal?.trim().orEmpty()
+            var spokenReply: String? = null
+            var didAnyPhoneAction = false
+            try {
+                for (round in 1..12) {
+                    if (!turboMissionRunning) break
+                    val settle = if (round == 1) 0L else 220L
+                    val screenMap = svc.captureQuickScreenSnapshot(settleMs = settle, maxChars = 950)
+                    var roundNeedsNext = false
+                    var roundErr: String? = null
+                    var movesInRound = 0
+
+                    AiChatHelper.streamAudioOrTextPlan(
+                        wavBytes = if (round == 1) wavBytes else null,
+                        textGoal = if (round == 1 && wavBytes != null) null else resolvedGoal.ifBlank { "Continue the user's request" },
+                        screenMap = screenMap,
+                        historySteps = history,
+                        onMove = { act, tgt ->
+                            if (!turboMissionRunning) return@streamAudioOrTextPlan
+                            if (act == "heard") {
+                                if (tgt.isNotBlank()) {
+                                    resolvedGoal = tgt
+                                    mainHandler.post {
+                                        chatMessages.add(ChatTurn(isUser = true, text = tgt))
+                                    }
+                                }
+                                return@streamAudioOrTextPlan
+                            }
+                            movesInRound++
+                            when (act) {
+                                "open_app" -> {
+                                    didAnyPhoneAction = true
+                                    val blocked = listOf("phonepe", "gpay", "paytm", "bhim", "tez", "play store", "vending")
+                                    if (blocked.any { tgt.lowercase().contains(it) }) {
+                                        spokenReply = "Banking and payment apps require manual tap."
+                                        history.add("open_app($tgt)=blocked")
+                                    } else {
+                                        val (opened, _) = openAppSafely(context, tgt, safeModeEnabled) { }
+                                        if (opened) {
+                                            svc.showStatusPill("Opened $tgt", android.graphics.Color.parseColor("#34D399"))
+                                            try { Thread.sleep(320L) } catch (_: InterruptedException) {}
+                                        }
+                                        history.add("open_app($tgt)=${if (opened) "ok" else "fail"}")
+                                    }
+                                }
+                                "say" -> {
+                                    if (tgt.isNotBlank()) spokenReply = tgt
+                                }
+                                else -> {
+                                    didAnyPhoneAction = true
+                                    val (ok, _) = svc.executeAction(act, tgt)
+                                    history.add("$act($tgt)=${if (ok) "ok" else "fail"}")
+                                    if (ok) {
+                                        try { Thread.sleep(130L) } catch (_: InterruptedException) {}
+                                    }
+                                }
+                            }
+                        },
+                        onComplete = { needsNext, err ->
+                            roundNeedsNext = needsNext
+                            roundErr = err
+                        }
+                    )
+                    if (roundErr != null) {
+                        spokenReply = roundErr
+                        break
+                    }
+                    if (!roundNeedsNext || movesInRound == 0) break
+                }
+            } finally {
+                mainHandler.post {
+                    turboMissionRunning = false
+                    isThinkingAi = false
+                    if (didAnyPhoneAction) {
+                        svc.showStatusPill("Done", android.graphics.Color.parseColor("#34D399"))
+                    }
+                    val finalSay = spokenReply ?: if (didAnyPhoneAction) "Done" else null
+                    if (!finalSay.isNullOrBlank()) {
+                        statusText = finalSay
+                        speak(finalSay, addToChat = true, allowCloudTts = false)
+                    } else if (silentVadEngine.isRunning()) {
+                        statusText = "Listening..."
+                        isListening = true
+                        silentVadEngine.setPaused(false)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    fun startSilentVoiceAgent() {
+        val keyNow = AiraByokPrefs.getUserApiKey(context).trim()
+        if (keyNow.length < 10) {
+            showStartupSetupDialog = true
+            return
+        }
+        AiChatHelper.directApiKey = keyNow
+        stopAllAudio()
+        liveManager.disconnect()
+        handsFreeActive = true
+        isMuted = false
+        isListening = true
+        statusText = "Listening..."
+        try {
+            HandsFreeMicService.start(context)
+            micServiceStarted = true
+        } catch (_: Exception) { }
+        AiraPointerService.onStopAgentClicked = {
+            mainHandler.post { endConversation() }
+        }
+        AiraPointerService.instance?.showStatusPill("Listening", android.graphics.Color.parseColor("#60A5FA"))
+        silentVadEngine.start(
+            onRmsLevel = { lvl -> voiceRmsLevel = lvl },
+            onSpeechStart = {
+                isListening = true
+                statusText = "Hearing you..."
+            },
+            onSpeechClipReady = { wavBytes ->
+                runUnifiedMission(wavBytes = wavBytes, textGoal = null)
+            },
+            onError = { errMsg ->
+                isListening = false
+                handsFreeActive = false
+                statusText = errMsg
+            }
+        )
+    }
+
     fun runTurboMission(goalText: String) {
         val cleanGoal = goalText.trim()
         if (cleanGoal.isEmpty()) return
@@ -2605,7 +2772,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     val gateCoreOk = gateMicOk && gateContactsOk && gateCallOk && gateNotifOk
     val gateAccOk = AiraPointerService.instance != null && _gateTick >= 0
     val gateOverlayOk = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Settings.canDrawOverlays(context) else true
-    val allPermissionsReady = gateCoreOk && gateAccOk && gateOverlayOk
+    val gateKeyOk = AiraByokPrefs.hasUserApiKey(context) && _gateTick >= 0
+    val allPermissionsReady = gateCoreOk && gateAccOk && gateOverlayOk && gateKeyOk
 
     if (!allPermissionsReady || showStartupSetupDialog) {
         Column(
@@ -2803,6 +2971,74 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     }
                 }
 
+                // Step 4: Free Gemini API Key (Direct Mode — No Cloudflare Worker)
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = if (gateKeyOk) Color(0xE6ECFDF5) else Color(0xE6FFFFFF),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (gateKeyOk) Color(0xFFA7F3D0) else Color(0xFFEAD9CE),
+                            RoundedCornerShape(20.dp)
+                        )
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "4. Free Gemini API Key",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF1D2623)
+                            )
+                            Text(
+                                text = if (gateKeyOk) "✓ Saved" else "Required",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (gateKeyOk) Color(0xFF059669) else Color(0xFFC26D4A)
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "మీ ఫ్రీ Gemini API key ఇక్కడ paste చేయండి (Cloudflare Worker అవసరం లేదు).",
+                            fontSize = 11.sp,
+                            color = Color(0xFF6B7280)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = userGeminiApiKeyInput,
+                            onValueChange = { userGeminiApiKeyInput = it },
+                            placeholder = { Text("Paste AIza... key", fontSize = 12.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = {
+                                val aiUrl = "https:" + "//" + "aistudio.google.com/apikey"
+                                startIntentViaServiceOrContext(context, Intent(Intent.ACTION_VIEW, Uri.parse(aiUrl)))
+                            }) {
+                                Text("Get Free Key", fontSize = 12.sp, color = Color(0xFFC26D4A))
+                            }
+                            TextButton(onClick = {
+                                val cleanK = userGeminiApiKeyInput.trim()
+                                AiraByokPrefs.setUserApiKey(context, cleanK)
+                                AiChatHelper.directApiKey = cleanK
+                                setupRefreshTick++
+                            }) {
+                                Text("Save Key", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF059669))
+                            }
+                        }
+                    }
+                }
+
                 // Optional: Background & Battery info
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -2854,6 +3090,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 !gateCoreOk -> "Allow Core Permissions"
                 !gateAccOk -> "Turn On Screen Control"
                 !gateOverlayOk -> "Turn On Display Overlay"
+                !gateKeyOk -> "Save Gemini API Key Above"
                 else -> "Open Aira"
             }
             Box(
@@ -3195,20 +3432,10 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     enabled = !isThinkingAi,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        emptyListenRetries = 0
-                        if (liveVoiceActive) {
-                            liveManager.interruptPlayback()
-                        } else if (!turboCommandMode && realVoiceEnabled && isNetworkAvailable(context)) {
-                            startLiveVoiceCall()
-                        } else if (!handsFreeActive) {
-                            handsFreeActive = true
-                            isMuted = false
-                            lastSpeechTimeMs = System.currentTimeMillis()
-                            startListening()
-                        } else if (isMuted) {
-                            isMuted = false
-                            lastSpeechTimeMs = System.currentTimeMillis()
-                            startListening()
+                        if (silentVadEngine.isRunning() || handsFreeActive || liveVoiceActive) {
+                            endConversation()
+                        } else {
+                            startSilentVoiceAgent()
                         }
                     }
                 )
@@ -3286,7 +3513,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             val q = textInput.trim()
                             textInput = ""
-                            handleCommand(q)
+                            runUnifiedMission(wavBytes = null, textGoal = q)
                         },
                         modifier = Modifier.size(38.dp)
                     ) {
@@ -3296,63 +3523,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             }
         }
 
-        // Minimal serene mode switcher: ⚡ Turbo (SpaceJump speed) vs Live Voice
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .padding(bottom = 12.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0x99FFFFFF))
-                .border(1.dp, Color(0xFFEBDCD3), RoundedCornerShape(22.dp))
-                .padding(3.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(if (turboCommandMode) Color(0xFFFAD7C0) else Color.Transparent)
-                    .clickable {
-                        if (!turboCommandMode) {
-                            if (liveVoiceActive) endConversation()
-                            turboCommandMode = true
-                            prefs.edit().putBoolean("turbo_command_mode", true).apply()
-                        }
-                    }
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = "⚡ Turbo",
-                    fontSize = 12.sp,
-                    fontWeight = if (turboCommandMode) FontWeight.SemiBold else FontWeight.Normal,
-                    color = Color(0xFF1F2623)
-                )
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(if (!turboCommandMode) Color(0xFFFAD7C0) else Color.Transparent)
-                    .clickable {
-                        if (turboCommandMode) {
-                            if (handsFreeActive || isListening) endConversation()
-                            turboCommandMode = false
-                            prefs.edit().putBoolean("turbo_command_mode", false).apply()
-                        }
-                    }
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = "Live Voice",
-                    fontSize = 12.sp,
-                    fontWeight = if (!turboCommandMode) FontWeight.SemiBold else FontWeight.Normal,
-                    color = Color(0xFF1F2623)
-                )
-            }
-        }
-
         // Primary soft-peach pill button (Lumi-style)
-        val isSessionRunning = liveVoiceActive || handsFreeActive || isListening || turboMissionRunning
+        val isSessionRunning = silentVadEngine.isRunning() || liveVoiceActive || handsFreeActive || isListening || turboMissionRunning
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -3365,16 +3537,10 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 )
                 .clickable {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    emptyListenRetries = 0
                     if (isSessionRunning) {
                         endConversation()
-                    } else if (!turboCommandMode && realVoiceEnabled && isNetworkAvailable(context)) {
-                        startLiveVoiceCall()
                     } else {
-                        handsFreeActive = true
-                        isMuted = false
-                        lastSpeechTimeMs = System.currentTimeMillis()
-                        startListening()
+                        startSilentVoiceAgent()
                     }
                 }
         ) {
