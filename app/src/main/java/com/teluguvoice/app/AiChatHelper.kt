@@ -599,13 +599,14 @@ object AiChatHelper {
         onComplete: (needsNextRound: Boolean, error: String?) -> Unit,
         allowRetry: Boolean
     ) {
-        val byokKey = activeDirectKey()
-        if (byokKey == null) {
+        val byokKey = activeDirectKey()?.replace(Regex("\\s+"), "")
+        if (byokKey.isNullOrBlank()) {
             onComplete(false, "Please paste your free Gemini API key in Settings.")
             return
         }
         try {
-            val targetUrl = GEMINI_API_BASE + DIRECT_TEXT_MODEL + ":streamGenerateContent?alt=sse"
+            val encKey = URLEncoder.encode(byokKey, "UTF-8")
+            val targetUrl = GEMINI_API_BASE + DIRECT_TEXT_MODEL + ":streamGenerateContent?alt=sse&key=" + encKey
 
             val partsArr = JSONArray()
             if (wavBytes != null && wavBytes.size > 44) {
@@ -647,7 +648,6 @@ object AiChatHelper {
 
             val req = Request.Builder()
                 .url(targetUrl)
-                .header("x-goog-api-key", byokKey)
                 .header("Accept", "text/event-stream")
                 .post(payload.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
                 .build()
@@ -659,16 +659,26 @@ object AiChatHelper {
                     onComplete(false, "Free Gemini API rate limit hit. Wait a few seconds.")
                     return
                 }
-                if (code == 400 && useZeroThinkingBudget && allowRetry) {
-                    val errText = try { resp.body?.string().orEmpty().lowercase() } catch (_: Exception) { "" }
-                    if (errText.contains("thinking")) {
+                if (code == 400 || code == 403) {
+                    val rawErr = try { resp.body?.string().orEmpty() } catch (_: Exception) { "" }
+                    val lowErr = rawErr.lowercase()
+                    val isKeyErr = lowErr.contains("api key") || lowErr.contains("api_key") || lowErr.contains("permission_denied") || code == 403
+                    if (code == 400 && !isKeyErr && useZeroThinkingBudget && allowRetry) {
                         useZeroThinkingBudget = false
                         streamAudioOrTextPlanInternal(wavBytes, textGoal, screenMap, historySteps, onMove, onComplete, allowRetry = false)
                         return
                     }
-                }
-                if (code == 400 || code == 403) {
-                    onComplete(false, "Invalid Gemini API key (HTTP $code). Check Settings.")
+                    val detail = try {
+                        JSONObject(rawErr).optJSONObject("error")?.optString("message", "").orEmpty().take(90)
+                    } catch (_: Exception) { "" }
+                    val msg = if (isKeyErr) {
+                        "Invalid Gemini API key (HTTP $code). Re-paste key in Settings."
+                    } else if (detail.isNotBlank()) {
+                        "Gemini HTTP $code: $detail"
+                    } else {
+                        "Gemini request error (HTTP $code)."
+                    }
+                    onComplete(false, msg)
                     return
                 }
                 if (!resp.isSuccessful) {
