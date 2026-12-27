@@ -12,6 +12,11 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import java.io.ByteArrayOutputStream
+import android.view.Display
+import android.graphics.Bitmap
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -148,6 +153,8 @@ class AiraPointerService : AccessibilityService() {
         }
 
         return when (action.lowercase().trim()) {
+            "tap_xy", "tap_coord" -> tapNormalizedXY(target, longPress = false)
+            "long_press_xy" -> tapNormalizedXY(target, longPress = true)
             "show_numbers", "numbers" -> showNumberOverlay()
             "hide_numbers", "clear_numbers" -> {
                 hideNumberOverlay()
@@ -1620,7 +1627,7 @@ class AiraPointerService : AccessibilityService() {
         return false to "Scrolled 5 times but could not find '$clean'."
     }
 
-    fun captureQuickScreenSnapshot(settleMs: Long = 200L, maxChars: Int = 1400): String {
+    fun captureQuickScreenSnapshot(settleMs: Long = 200L, maxChars: Int = 2200): String {
         return try {
             if (settleMs > 0L) {
                 try { Thread.sleep(settleMs) } catch (_: InterruptedException) {}
@@ -1631,6 +1638,78 @@ class AiraPointerService : AccessibilityService() {
         } catch (_: Exception) {
             ""
         }
+    }
+
+    private fun tapNormalizedXY(target: String, longPress: Boolean): Pair<Boolean, String> {
+        val parts = target.replace("(", "").replace(")", "").split(",", " ", ";").mapNotNull { it.trim().toFloatOrNull() }
+        if (parts.size < 2) return false to "Invalid tap_xy coordinates: $target"
+        val nx = parts[0].coerceIn(0f, 1000f)
+        val ny = parts[1].coerceIn(0f, 1000f)
+        val dm = resources.displayMetrics
+        val px = (nx / 1000f) * dm.widthPixels.toFloat()
+        val py = (ny / 1000f) * dm.heightPixels.toFloat()
+        val ok = if (longPress) {
+            performLongPressAt(px, py)
+        } else {
+            performTap(px, py)
+        }
+        return ok to if (ok) "Tapped ($nx,$ny)" else "Tap failed ($nx,$ny)"
+    }
+
+
+    private fun performLongPressAt(x: Float, y: Float): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 650L)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    fun captureSafeScreenJpeg(): ByteArray? {
+        if (AiraSafety.isPhoneLocked(this) || isCurrentAppBlocked()) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val latch = CountDownLatch(1)
+        var jpegBytes: ByteArray? = null
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hw = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                            if (hw != null) {
+                                val soft = hw.copy(Bitmap.Config.ARGB_8888, false)
+                                hw.recycle()
+                                if (soft != null) {
+                                    val maxW = 540
+                                    val scaled = if (soft.width > maxW) {
+                                        val h = (soft.height * maxW) / soft.width.coerceAtLeast(1)
+                                        Bitmap.createScaledBitmap(soft, maxW, h.coerceAtLeast(1), true).also {
+                                            if (it !== soft) soft.recycle()
+                                        }
+                                    } else soft
+                                    val baos = ByteArrayOutputStream()
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, 55, baos)
+                                    scaled.recycle()
+                                    jpegBytes = baos.toByteArray()
+                                }
+                            }
+                        } catch (_: Throwable) {
+                        } finally {
+                            try { screenshot.hardwareBuffer.close() } catch (_: Throwable) {}
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        latch.countDown()
+                    }
+                }
+            )
+            latch.await(1800L, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {
+            return null
+        }
+        return jpegBytes
     }
 
     private fun performTypeAndEnter(query: String): Boolean {
@@ -1698,11 +1777,11 @@ class AiraPointerService : AccessibilityService() {
             val isInteractive = node.isClickable || node.isEditable || node.isCheckable
             val isFullScreen = r.width() >= (screenW * 0.96f).toInt() && r.height() >= (screenH * 0.85f).toInt()
 
-            if (isInteractive && !isFullScreen && interactiveRaw.size < 45) {
+            if (isInteractive && !isFullScreen && interactiveRaw.size < 65) {
                 val cx = r.centerX()
                 val cy = r.centerY()
                 val duplicate = usedRects.any { prev ->
-                    kotlin.math.abs(prev.centerX() - cx) < 28 && kotlin.math.abs(prev.centerY() - cy) < 28
+                    kotlin.math.abs(prev.centerX() - cx) < 24 && kotlin.math.abs(prev.centerY() - cy) < 24
                 }
                 if (!duplicate) {
                     val textVal = extractNodeSummaryText(node)
@@ -1710,9 +1789,23 @@ class AiraPointerService : AccessibilityService() {
                         ?.replace("_", " ")
                         ?.trim()
                         .orEmpty()
+                    val cornerTag = buildString {
+                        append(when {
+                            cy < screenH * 0.22f -> "top"
+                            cy > screenH * 0.80f -> "bottom"
+                            else -> "mid"
+                        })
+                        append("-")
+                        append(when {
+                            cx < screenW * 0.30f -> "left"
+                            cx > screenW * 0.70f -> "right"
+                            else -> "center"
+                        })
+                    }
                     val label = when {
-                        textVal.isNotEmpty() -> textVal.take(55)
+                        textVal.isNotEmpty() -> textVal.take(52)
                         idHint.isNotEmpty() && idHint.length <= 32 -> "[icon:$idHint]"
+                        r.width() <= (screenW * 0.28f).toInt() && r.height() <= (screenH * 0.16f).toInt() -> "[icon@$cornerTag]"
                         else -> ""
                     }
                     if (label.isNotEmpty()) {
@@ -1748,15 +1841,12 @@ class AiraPointerService : AccessibilityService() {
         val sb = StringBuilder()
         val pkg = root.packageName?.toString().orEmpty()
         if (pkg.isNotEmpty()) sb.append("APP: ").append(pkg).append("\n")
-        sb.append("INTERACTIVE (use tap_element with id):\n")
+        sb.append("INTERACTIVE (tap_element id OR tap_xy x,y on 0-1000 grid):\n")
         for (el in sortedInteractive) {
-            val vPos = when {
-                el.rect.centerY() < screenH * 0.22f -> "top"
-                el.rect.centerY() > screenH * 0.80f -> "bottom"
-                else -> "mid"
-            }
-            val line = "[${el.id}] ${el.kind} (${vPos}): ${el.label}\n"
-            if (sb.length + line.length > 1950) break
+            val nx = ((el.rect.centerX() * 1000L) / screenW.coerceAtLeast(1)).coerceIn(0L, 1000L)
+            val ny = ((el.rect.centerY() * 1000L) / screenH.coerceAtLeast(1)).coerceIn(0L, 1000L)
+            val line = "[${el.id}] ${el.kind} ($nx,$ny): ${el.label}\n"
+            if (sb.length + line.length > 2150) break
             sb.append(line)
         }
         val extraTexts = passiveTexts.sortedBy { it.first }.map { it.second }.take(20)
