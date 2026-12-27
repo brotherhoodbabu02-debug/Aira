@@ -963,9 +963,9 @@ class SilentVoiceVadEngine(private val context: Context) {
                         silentFrames++
                     }
 
-                    // End of utterance: ~200ms silence (10 frames) OR max 10 seconds (500 frames)
+                    // End of utterance: ~380ms silence (19 frames) so natural Telugu pauses are never chopped
                     val totalFrames = speechFrames + silentFrames
-                    if (silentFrames >= 10 || totalFrames >= 500) {
+                    if (silentFrames >= 19 || totalFrames >= 500) {
                         val rawPcm = speechStream.toByteArray()
                         val validSpeech = speechFrames >= 8 && rawPcm.size >= 6400
                         inSpeech = false
@@ -973,7 +973,7 @@ class SilentVoiceVadEngine(private val context: Context) {
                         silentFrames = 0
                         speechStream.reset()
                         if (validSpeech) {
-                            val wav = buildWav8kMonoFrom16k(rawPcm)
+                            val wav = buildWavHeaderAndData(rawPcm, sampleRate = 16000)
                             AiraLatencyTracker.markSpeechEnd(wav.size)
                             paused.set(true)
                             mainHandler.post { onSpeechClipReady(wav) }
