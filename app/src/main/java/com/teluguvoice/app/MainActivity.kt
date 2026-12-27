@@ -2657,7 +2657,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     }
 
     fun matchSafeEarlyPartial(rawText: String): Pair<String, String>? {
-        if (pendingAction != null || isDeviceLocked(context)) return null
+        if (pendingAction != null || AiraSafety.isPhoneLocked(context)) return null
         val lower = rawText.trim().lowercase(Locale.ROOT).replace(Regex("[.,!?]+$"), "").trim()
         if (lower.length < 4 || lower.length > 42) return null
         val forbidden = listOf("call", "alarm", "message", "sms", "whatsapp", "send", "pay", "buy", "order", "upi", "bank", "transfer", "కాల్", "అలారం", "మెసేజ్", "పంపు", "పే")
