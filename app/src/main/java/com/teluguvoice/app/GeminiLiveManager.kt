@@ -894,6 +894,7 @@ class SilentVoiceVadEngine(private val context: Context) {
             var silentFrames = 0
             var noiseFloor = 420.0
             var rmsReportTick = 0
+            var lastReportedRms = -1f
 
             while (running.get()) {
                 val nRead = try {
@@ -928,9 +929,12 @@ class SilentVoiceVadEngine(private val context: Context) {
                 val rms = if (samples > 0) kotlin.math.sqrt(sumSq / samples) else 0.0
 
                 rmsReportTick++
-                if (rmsReportTick % 3 == 0) {
+                if (rmsReportTick % 6 == 0) {
                     val norm = ((rms - 200.0) / 3600.0).toFloat().coerceIn(0f, 1f)
-                    mainHandler.post { onRmsLevel(norm) }
+                    if (kotlin.math.abs(norm - lastReportedRms) >= 0.06f) {
+                        lastReportedRms = norm
+                        mainHandler.post { onRmsLevel(norm) }
+                    }
                 }
 
                 val frameCopy = pcmBuf.copyOf(nRead)
@@ -973,7 +977,8 @@ class SilentVoiceVadEngine(private val context: Context) {
                         silentFrames = 0
                         speechStream.reset()
                         if (validSpeech) {
-                            val wav = buildWavHeaderAndData(rawPcm, sampleRate = 16000)
+                            val trimmedPcm = trimLeadingSilencePcm16(rawPcm, threshold = (noiseFloor * 1.4).coerceIn(320.0, 1200.0))
+                            val wav = buildWavHeaderAndData(trimmedPcm, sampleRate = 16000)
                             AiraLatencyTracker.markSpeechEnd(wav.size)
                             paused.set(true)
                             mainHandler.post { onSpeechClipReady(wav) }
@@ -1017,6 +1022,33 @@ class SilentVoiceVadEngine(private val context: Context) {
             i += 4
         }
         return buildWavHeaderAndData(pcm8k, sampleRate = 8000)
+    }
+
+    /** Removes dead quiet leading silence while preserving a ~60ms lead-in so first syllables stay crisp. */
+    private fun trimLeadingSilencePcm16(pcm: ByteArray, threshold: Double): ByteArray {
+        val frameBytes = 640 // 20ms @ 16kHz 16-bit mono
+        var firstSpeechOffset = 0
+        var off = 0
+        while (off + frameBytes <= pcm.size) {
+            var sumSq = 0.0
+            var i = off
+            while (i + 1 < off + frameBytes) {
+                val lo = pcm[i].toInt() and 0xFF
+                val hi = pcm[i + 1].toInt()
+                val s = (hi shl 8) or lo
+                sumSq += s.toDouble() * s.toDouble()
+                i += 2
+            }
+            val rms = kotlin.math.sqrt(sumSq / (frameBytes / 2))
+            if (rms >= threshold) {
+                firstSpeechOffset = (off - frameBytes * 3).coerceAtLeast(0)
+                break
+            }
+            off += frameBytes
+        }
+        return if (firstSpeechOffset > 0 && firstSpeechOffset < pcm.size - 3200) {
+            pcm.copyOfRange(firstSpeechOffset, pcm.size)
+        } else pcm
     }
 
     private fun buildWavHeaderAndData(pcm: ByteArray, sampleRate: Int): ByteArray {
