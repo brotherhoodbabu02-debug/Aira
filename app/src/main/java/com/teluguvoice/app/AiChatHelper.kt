@@ -37,6 +37,26 @@ data class LiveTokenResult(
     val error: String = ""
 )
 
+object AiraLatencyTracker {
+    @Volatile var speechEndMs: Long = 0L
+    @Volatile var firstActionLogged: Boolean = false
+    @Volatile var firstTtsLogged: Boolean = false
+
+    fun markSpeechEnd(wavBytes: Int) {
+        speechEndMs = android.os.SystemClock.elapsedRealtime()
+        firstActionLogged = false
+        firstTtsLogged = false
+        android.util.Log.d("AiraLatency", "1_vad_speech_end=0ms wavBytes=$wavBytes")
+    }
+
+    fun mark(stage: String, detail: String = ""): Long {
+        val t0 = speechEndMs
+        val delta = if (t0 > 0L) (android.os.SystemClock.elapsedRealtime() - t0).coerceAtLeast(0L) else 0L
+        android.util.Log.d("AiraLatency", "$stage=+${delta}ms${if (detail.isNotEmpty()) " ($detail)" else ""}")
+        return delta
+    }
+}
+
 object AiChatHelper {
     private const val WORKER_URL = "https:" + "//" + "telugu-voice-ai.brotherhoodbabu02.workers.dev"
     private const val GEMINI_API_BASE = "https:" + "//" + "generativelanguage.googleapis.com/v1beta/models/"
@@ -439,6 +459,7 @@ object AiChatHelper {
                 .post(payload.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
                 .build()
 
+            AiraLatencyTracker.mark("2_clip_upload_start", "wav=${wavBytes?.size ?: 0}B")
             turboHttp.newCall(req).execute().use { resp ->
                 val code = resp.code
                 val body = resp.body?.string() ?: ""
@@ -664,6 +685,7 @@ object AiChatHelper {
                 var esc = false
                 var needsNext = false
                 var emittedDone = false
+                var firstByteLogged = false
 
                 while (true) {
                     val line = source.readUtf8Line() ?: break
@@ -673,6 +695,10 @@ object AiChatHelper {
                     if (dataPart.isEmpty() || dataPart == "[DONE]") continue
                     val chunk = extractTextFromSseJson(dataPart)
                     if (chunk.isEmpty()) continue
+                    if (!firstByteLogged) {
+                        firstByteLogged = true
+                        AiraLatencyTracker.mark("3_gemini_first_byte")
+                    }
 
                     for (ch in chunk) {
                         if (braceDepth == 0) {
