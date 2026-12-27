@@ -2377,7 +2377,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         if (wavBytes == null && !textGoal.isNullOrBlank()) {
             chatMessages.add(ChatTurn(isUser = true, text = textGoal.trim()))
             if (tryLocalTurboFastPath(textGoal.trim())) {
-                speak("Done", addToChat = false, allowCloudTts = true)
+                statusText = "Done"
                 return
             }
         }
@@ -2494,7 +2494,9 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     if (didAnyPhoneAction) {
                         svc.showStatusPill("Done", android.graphics.Color.parseColor("#34D399"))
                     }
-                    val finalSay = spokenReply ?: if (didAnyPhoneAction) "Done" else null
+                    val cleanReply = spokenReply?.trim()
+                    val isFillerDone = cleanReply != null && cleanReply.lowercase().replace(".", "") in setOf("done", "ok", "okay", "completed")
+                    val finalSay = if (isFillerDone) null else cleanReply
                     if (!finalSay.isNullOrBlank()) {
                         statusText = finalSay
                         speak(finalSay, addToChat = true, allowCloudTts = true)
