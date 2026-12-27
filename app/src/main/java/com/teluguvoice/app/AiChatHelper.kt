@@ -67,13 +67,21 @@ object AiChatHelper {
     @Volatile
     var directApiKey: String = ""
 
+    @Volatile
+    private var activeStreamCall: okhttp3.Call? = null
+
+    fun cancelActiveStream() {
+        try { activeStreamCall?.cancel() } catch (_: Throwable) { }
+        activeStreamCall = null
+    }
+
     private val turboHttp: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(18, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(16, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
             .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
-            .retryOnConnectionFailure(true)
+            .retryOnConnectionFailure(false)
             .build()
     }
 
@@ -665,7 +673,9 @@ object AiChatHelper {
                 .build()
 
             AiraLatencyTracker.mark("2_clip_upload_start", "wav=${wavBytes?.size ?: 0}B")
-            turboHttp.newCall(req).execute().use { resp ->
+            val call = turboHttp.newCall(req)
+            activeStreamCall = call
+            call.execute().use { resp ->
                 val code = resp.code
                 if (code == 429) {
                     onComplete(false, "Free Gemini API rate limit hit. Wait a few seconds.")
