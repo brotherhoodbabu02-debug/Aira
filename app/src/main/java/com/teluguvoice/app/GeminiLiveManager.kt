@@ -974,6 +974,7 @@ class SilentVoiceVadEngine(private val context: Context) {
                         speechStream.reset()
                         if (validSpeech) {
                             val wav = buildWav8kMonoFrom16k(rawPcm)
+                            AiraLatencyTracker.markSpeechEnd(wav.size)
                             paused.set(true)
                             mainHandler.post { onSpeechClipReady(wav) }
                         }
