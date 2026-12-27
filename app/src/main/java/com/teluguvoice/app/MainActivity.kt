@@ -1118,6 +1118,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         isListening = false
         stopAllAudio()
         turboMissionRunning = false
+        AiChatHelper.cancelActiveStream()
         silentFastSpeech.stop()
         silentVadEngine.stop()
         liveManager.disconnect()
@@ -2239,9 +2240,87 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     }
 
     fun tryLocalTurboFastPath(rawText: String): Boolean {
+        if (AiraSafety.isPhoneLocked(context)) return false
         val svc = AiraPointerService.instance ?: return false
         val lower = rawText.trim().lowercase(Locale.ROOT).replace(Regex("[.,!?]+$"), "").trim()
         if (lower.isEmpty()) return false
+
+        // 0. Zero-LLM Torch on/off (uses cached camera ID)
+        if (lower in setOf("torch on", "turn on torch", "flashlight on", "light on", "టార్చ్ ఆన్", "టార్చ్ ఆన్ చేయి", "లైట్ ఆన్")) {
+            AiChatHelper.cancelActiveStream()
+            toggleTorch(context, true) { }
+            svc.showStatusPill("Torch ON", android.graphics.Color.parseColor("#34D399"))
+            return true
+        }
+        if (lower in setOf("torch off", "turn off torch", "flashlight off", "light off", "టార్చ్ ఆఫ్", "టార్చ్ ఆఫ్ చేయి", "లైట్ ఆఫ్")) {
+            AiChatHelper.cancelActiveStream()
+            toggleTorch(context, false) { }
+            svc.showStatusPill("Torch OFF", android.graphics.Color.parseColor("#34D399"))
+            return true
+        }
+
+        // 0b. Zero-LLM Call (ALWAYS asks confirmation via pendingAction!)
+        val callTarget = when {
+            lower.startsWith("call ") && lower.length <= 36 -> lower.removePrefix("call ").trim()
+            lower.endsWith(" ki call chey") -> lower.removeSuffix(" ki call chey").trim()
+            lower.endsWith(" ki call cheyyi") -> lower.removeSuffix(" ki call cheyyi").trim()
+            lower.endsWith(" కి కాల్ చేయి") -> lower.removeSuffix(" కి కాల్ చేయి").trim()
+            else -> null
+        }
+        if (!callTarget.isNullOrBlank() && !callTarget.contains("112") && !callTarget.contains("emergency")) {
+            val matches = findContacts(context, callTarget)
+            if (matches.size == 1) {
+                AiChatHelper.cancelActiveStream()
+                val c = matches[0]
+                pendingAction = PendingAction.Call(c)
+                speak("${c.name} ki call cheyamantara? Sare leda vaddu ani cheppandi.", addToChat = true, allowCloudTts = true)
+                return true
+            }
+        }
+
+        // 0c. Zero-LLM "WhatsApp lo <name> chat open chey"
+        val waPfx = listOf("whatsapp lo ", "వాట్సాప్ లో ").firstOrNull { lower.startsWith(it) }
+        val waSfx = listOf(" chat open chey", " chat open cheyyi", " chat open", " open chey", " open cheyyi", " ఓపెన్ చేయి").firstOrNull { lower.endsWith(it) }
+        if (waPfx != null && waSfx != null && lower.length > waPfx.length + waSfx.length) {
+            val person = lower.removePrefix(waPfx).removeSuffix(waSfx).trim()
+            if (person.length in 2..28) {
+                val matches = findContacts(context, person)
+                if (matches.size == 1) {
+                    AiChatHelper.cancelActiveStream()
+                    val c = matches[0]
+                    val digits = c.phone.filter { it.isDigit() }.let { if (it.length == 10) "91$it" else it }
+                    val waLink = "https:" + "//" + "wa.me/" + digits
+                    Thread { openWhatsAppUri(context, waLink) }.start()
+                    svc.showStatusPill("WhatsApp: ${c.name}", android.graphics.Color.parseColor("#34D399"))
+                    return true
+                }
+            }
+        }
+
+        // 0d. Zero-LLM "<name> ki <msg> message pettu" (opens chat with text pre-filled ONLY — user taps Send!)
+        val msgSfx = listOf(" ani message pettu", " message pettu", " ani message pampu", " message pampu", " మెసేజ్ పెట్టు").firstOrNull { lower.endsWith(it) }
+        if (msgSfx != null) {
+            val beforeSfx = lower.removeSuffix(msgSfx).trim()
+            val kiSep = listOf(" ki ", " కి ").firstOrNull { beforeSfx.contains(it) }
+            if (kiSep != null) {
+                val idx = beforeSfx.indexOf(kiSep)
+                val person = beforeSfx.substring(0, idx).trim()
+                val body = beforeSfx.substring(idx + kiSep.length).trim()
+                if (person.length in 2..28 && body.isNotEmpty()) {
+                    val matches = findContacts(context, person)
+                    if (matches.size == 1) {
+                        AiChatHelper.cancelActiveStream()
+                        val c = matches[0]
+                        val digits = c.phone.filter { it.isDigit() }.let { if (it.length == 10) "91$it" else it }
+                        val enc = URLEncoder.encode(body, "UTF-8")
+                        val waLink = "https:" + "//" + "wa.me/" + digits + "?text=" + enc
+                        Thread { openWhatsAppUri(context, waLink) }.start()
+                        svc.showStatusPill("Typed for ${c.name} (tap Send)", android.graphics.Color.parseColor("#34D399"))
+                        return true
+                    }
+                }
+            }
+        }
 
         val directAct: Pair<String, String>? = when {
             lower in listOf("pause", "pause song", "pause music", "pause the song", "pause it", "stop song", "stop music", "pata aapu", "పాజ్", "పాట ఆపు") -> "media_pause" to ""
@@ -2377,6 +2456,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         if (wavBytes == null && !textGoal.isNullOrBlank()) {
             chatMessages.add(ChatTurn(isUser = true, text = textGoal.trim()))
             if (tryLocalTurboFastPath(textGoal.trim())) {
+                AiChatHelper.cancelActiveStream()
                 statusText = "Done"
                 return
             }
