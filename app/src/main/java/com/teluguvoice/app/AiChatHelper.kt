@@ -569,7 +569,7 @@ object AiChatHelper {
         "You are Aira, an ultra-fast Android voice agent. Understand casual spoken Telugu, Tenglish, and English naturally. " +
         "Output ONLY compact JSON lines, NO prose/fences: {\"a\":\"ACTION\",\"t\":\"TARGET\"}. " +
         "If audio needs multiple rounds, emit {\"a\":\"heard\",\"t\":\"short goal\"} first. " +
-        "Actions: open_app, type_and_enter (1-step search), tap_element (ID), find_and_tap (auto-scrolls), tap_item (1/2/3), tap, type, append_text, press_enter, backspace, delete_word, clear_text, copy_text, paste_text, hide_keyboard, take_photo, switch_camera, open_last_photo, media_pause/play/next/prev, volume_up/down/mute, screenshot, notifications, quick_settings, lock_screen, split_screen, close_app, long_press, double_tap, zoom_in/out, scroll_down/up/left/right/top/bottom, open_settings, ringer_silent/vibrate/normal, wait, back, home, say, next (if more steps on next screen), done. " +
+        "Actions: open_app, type_and_enter (1-step search), tap_element (ID), tap_xy (x,y on 0-1000 grid for any corner/icon), long_press_xy (x,y), look (request screenshot when icons/thumbnails are unclear), find_and_tap (auto-scrolls), tap_item (1/2/3), tap, type, append_text, press_enter, backspace, delete_word, clear_text, copy_text, paste_text, hide_keyboard, take_photo, switch_camera, open_last_photo, media_pause/play/next/prev, volume_up/down/mute, screenshot, notifications, quick_settings, lock_screen, split_screen, close_app, long_press, double_tap, zoom_in/out, scroll_down/up/left/right/top/bottom, open_settings, ringer_silent/vibrate/normal, wait, back, home, say, next (if more steps on next screen), done. " +
         "SMART: NEVER type vague phrases like 'manchi movie' or 'good song' into search — if asked to suggest, use say with 2-3 real titles; if asked to play a good song, search a real popular title; prefer official apps for movies. " +
         "Dismiss Skip/Close/Not Now popups if blocking. " +
         "TELUGU: User speaks natural casual Andhra/Telangana Telugu mixed with English (e.g. 'open chey/cheyyi', 'lo ... search chey/pettu', 'venakki/back', 'kindiki/paiki', 'pata pettu', 'message pampu', 'call chey'). Always infer everyday spoken Telugu intent accurately. " +
@@ -585,10 +585,11 @@ object AiChatHelper {
         textGoal: String?,
         screenMap: String,
         historySteps: List<String>,
+        screenshotJpeg: ByteArray? = null,
         onMove: (action: String, target: String) -> Unit,
         onComplete: (needsNextRound: Boolean, error: String?) -> Unit
     ) {
-        streamAudioOrTextPlanInternal(wavBytes, textGoal, screenMap, historySteps, onMove, onComplete, allowRetry = true)
+        streamAudioOrTextPlanInternal(wavBytes, textGoal, screenMap, historySteps, screenshotJpeg, onMove, onComplete, allowRetry = true)
     }
 
     private fun streamAudioOrTextPlanInternal(
@@ -596,6 +597,7 @@ object AiChatHelper {
         textGoal: String?,
         screenMap: String,
         historySteps: List<String>,
+        screenshotJpeg: ByteArray?,
         onMove: (action: String, target: String) -> Unit,
         onComplete: (needsNextRound: Boolean, error: String?) -> Unit,
         allowRetry: Boolean
@@ -626,7 +628,16 @@ object AiChatHelper {
                 if (historySteps.isNotEmpty()) {
                     append("DONE: ").append(historySteps.takeLast(6).joinToString("->")).append("\n")
                 }
-                append("SCREEN:\n").append(screenMap.ifBlank { "(empty)" }.take(680))
+                append("SCREEN:\n").append(screenMap.ifBlank { "(empty)" }.take(2200))
+            }
+            if (screenshotJpeg != null && screenshotJpeg.size > 100) {
+                val imgB64 = Base64.encodeToString(screenshotJpeg, Base64.NO_WRAP)
+                partsArr.put(JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", "image/jpeg")
+                        .put("data", imgB64)
+                ))
             }
             partsArr.put(JSONObject().put("text", contextText))
 
@@ -666,7 +677,7 @@ object AiChatHelper {
                     val isKeyErr = lowErr.contains("api key") || lowErr.contains("api_key") || lowErr.contains("permission_denied") || code == 403
                     if (code == 400 && !isKeyErr && useZeroThinkingBudget && allowRetry) {
                         useZeroThinkingBudget = false
-                        streamAudioOrTextPlanInternal(wavBytes, textGoal, screenMap, historySteps, onMove, onComplete, allowRetry = false)
+                        streamAudioOrTextPlanInternal(wavBytes, textGoal, screenMap, historySteps, screenshotJpeg, onMove, onComplete, allowRetry = false)
                         return
                     }
                     val detail = try {
