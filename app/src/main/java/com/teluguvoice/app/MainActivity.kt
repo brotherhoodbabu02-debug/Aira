@@ -2272,7 +2272,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             if (matches.size == 1) {
                 AiChatHelper.cancelActiveStream()
                 val c = matches[0]
-                pendingAction = PendingAction.Call(c)
+                pendingAction = PendingAction.MakeCall(c)
                 speak("${c.name} ki call cheyamantara? Sare leda vaddu ani cheppandi.", addToChat = true, allowCloudTts = true)
                 return true
             }
@@ -2312,7 +2312,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         AiChatHelper.cancelActiveStream()
                         val c = matches[0]
                         val digits = c.phone.filter { it.isDigit() }.let { if (it.length == 10) "91$it" else it }
-                        val enc = URLEncoder.encode(body, "UTF-8")
+                        val enc = Uri.encode(body)
                         val waLink = "https:" + "//" + "wa.me/" + digits + "?text=" + enc
                         Thread { openWhatsAppUri(context, waLink) }.start()
                         svc.showStatusPill("Typed for ${c.name} (tap Send)", android.graphics.Color.parseColor("#34D399"))
