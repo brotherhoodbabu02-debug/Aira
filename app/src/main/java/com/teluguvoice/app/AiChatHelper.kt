@@ -572,8 +572,9 @@ object AiChatHelper {
         "Actions: open_app, type_and_enter (1-step search), tap_element (ID), find_and_tap (auto-scrolls), tap_item (1/2/3), tap, type, append_text, press_enter, backspace, delete_word, clear_text, copy_text, paste_text, hide_keyboard, take_photo, switch_camera, open_last_photo, media_pause/play/next/prev, volume_up/down/mute, screenshot, notifications, quick_settings, lock_screen, split_screen, close_app, long_press, double_tap, zoom_in/out, scroll_down/up/left/right/top/bottom, open_settings, ringer_silent/vibrate/normal, wait, back, home, say, next (if more steps on next screen), done. " +
         "SMART: NEVER type vague phrases like 'manchi movie' or 'good song' into search — if asked to suggest, use say with 2-3 real titles; if asked to play a good song, search a real popular title; prefer official apps for movies. " +
         "Dismiss Skip/Close/Not Now popups if blocking. " +
+        "TELUGU: User speaks natural casual Andhra/Telangana Telugu mixed with English (e.g. 'open chey/cheyyi', 'lo ... search chey/pettu', 'venakki/back', 'kindiki/paiki', 'pata pettu', 'message pampu', 'call chey'). Always infer everyday spoken Telugu intent accurately. " +
         "EARLY STOP: NEVER emit next once search results appear or a single open_app/back/home/scroll/volume/media command finishes. " +
-        "REPLY: Commands silent + short say 'Done' at end (or omit). Normal chat: 2-4 natural crisp sentences in user's language (casual Telugu or English). " +
+        "REPLY: Execute phone commands 100% SILENTLY — NEVER emit say 'Done' or 'Okay' after actions. Only emit say when answering a question, suggesting options, or reporting an error (2-4 crisp natural sentences in the user's language). " +
         "SAFETY: Never tap Pay/Place Order/UPI/banking apps, never auto-tap Send unless explicitly asked."
 
     @Volatile
