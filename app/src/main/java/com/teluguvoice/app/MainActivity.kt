@@ -603,6 +603,11 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         track.play()
         activeAudioTrack = track
         isSpeaking = true
+        if (!AiraLatencyTracker.firstTtsLogged && AiraLatencyTracker.speechEndMs > 0L) {
+            AiraLatencyTracker.firstTtsLogged = true
+            val ttsMs = AiraLatencyTracker.mark("7_first_tts_audio", "pcm=${pcmBytes.size}B")
+            if (!AiraLatencyTracker.firstActionLogged) lastActionLatencyMs = ttsMs
+        }
 
         val durationMs = (pcmBytes.size.toLong() * 1000L) / 48000L
         audioDoneJob = scope.launch {
@@ -2409,6 +2414,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         onMove = { act, tgt ->
                             if (!turboMissionRunning) return@streamAudioOrTextPlan
                             if (act == "heard") {
+                                AiraLatencyTracker.mark("4_heard_transcript", tgt)
                                 if (tgt.isNotBlank()) {
                                     resolvedGoal = tgt
                                     mainHandler.post {
@@ -2418,6 +2424,9 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                 return@streamAudioOrTextPlan
                             }
                             movesInRound++
+                            if (round == 1 && movesInRound == 1) {
+                                AiraLatencyTracker.mark("5_first_move", "$act:$tgt")
+                            }
                             when (act) {
                                 "open_app" -> {
                                     didAnyPhoneAction = true
@@ -2429,7 +2438,14 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                         val (opened, _) = openAppSafely(context, tgt, safeModeEnabled) { }
                                         if (opened) {
                                             didSimpleOpen = true
-                                            svc.showStatusPill("Opened $tgt", android.graphics.Color.parseColor("#34D399"))
+                                            if (!AiraLatencyTracker.firstActionLogged) {
+                                                AiraLatencyTracker.firstActionLogged = true
+                                                val totalMs = AiraLatencyTracker.mark("6_first_action_executed", "open_app:$tgt")
+                                                mainHandler.post { lastActionLatencyMs = totalMs }
+                                                svc.showStatusPill("Opened $tgt ⚡${totalMs}ms", android.graphics.Color.parseColor("#34D399"))
+                                            } else {
+                                                svc.showStatusPill("Opened $tgt", android.graphics.Color.parseColor("#34D399"))
+                                            }
                                             try { Thread.sleep(250L) } catch (_: InterruptedException) {}
                                         }
                                         history.add("open_app($tgt)=${if (opened) "ok" else "fail"}")
@@ -2443,6 +2459,12 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                     val (ok, _) = svc.executeAction(act, tgt)
                                     history.add("$act($tgt)=${if (ok) "ok" else "fail"}")
                                     if (ok) {
+                                        if (!AiraLatencyTracker.firstActionLogged) {
+                                            AiraLatencyTracker.firstActionLogged = true
+                                            val totalMs = AiraLatencyTracker.mark("6_first_action_executed", "$act:$tgt")
+                                            mainHandler.post { lastActionLatencyMs = totalMs }
+                                            svc.showStatusPill("⚡ ${totalMs}ms", android.graphics.Color.parseColor("#34D399"))
+                                        }
                                         if (act == "type_and_enter") didSearchEnter = true
                                         try { Thread.sleep(90L) } catch (_: InterruptedException) {}
                                     }
