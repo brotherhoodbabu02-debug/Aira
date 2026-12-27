@@ -2395,11 +2395,14 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             var resolvedGoal = textGoal?.trim().orEmpty()
             var spokenReply: String? = null
             var didAnyPhoneAction = false
+            var pendingLookJpeg: ByteArray? = null
             try {
                 for (round in 1..12) {
                     if (!turboMissionRunning) break
                     val settle = if (round == 1) 0L else 110L
-                    val screenMap = svc.captureQuickScreenSnapshot(settleMs = settle, maxChars = 680)
+                    val screenMap = svc.captureQuickScreenSnapshot(settleMs = settle, maxChars = 2200)
+                    val roundJpeg = pendingLookJpeg
+                    pendingLookJpeg = null
                     var roundNeedsNext = false
                     var roundErr: String? = null
                     var movesInRound = 0
@@ -2411,6 +2414,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         textGoal = if (round == 1 && wavBytes != null) null else resolvedGoal.ifBlank { "Continue the user's request" },
                         screenMap = screenMap,
                         historySteps = history,
+                        screenshotJpeg = roundJpeg,
                         onMove = { act, tgt ->
                             if (!turboMissionRunning) return@streamAudioOrTextPlan
                             if (act == "heard") {
@@ -2449,6 +2453,15 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                             try { Thread.sleep(250L) } catch (_: InterruptedException) {}
                                         }
                                         history.add("open_app($tgt)=${if (opened) "ok" else "fail"}")
+                                    }
+                                }
+                                "look" -> {
+                                    pendingLookJpeg = svc.captureSafeScreenJpeg()
+                                    if (pendingLookJpeg != null) {
+                                        roundNeedsNext = true
+                                        history.add("look=ok")
+                                    } else {
+                                        history.add("look=unavailable")
                                     }
                                 }
                                 "say" -> {
