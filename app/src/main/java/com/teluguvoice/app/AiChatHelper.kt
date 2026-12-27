@@ -459,7 +459,6 @@ object AiChatHelper {
                 .post(payload.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
                 .build()
 
-            AiraLatencyTracker.mark("2_clip_upload_start", "wav=${wavBytes?.size ?: 0}B")
             turboHttp.newCall(req).execute().use { resp ->
                 val code = resp.code
                 val body = resp.body?.string() ?: ""
@@ -653,6 +652,7 @@ object AiChatHelper {
                 .post(payload.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
                 .build()
 
+            AiraLatencyTracker.mark("2_clip_upload_start", "wav=${wavBytes?.size ?: 0}B")
             turboHttp.newCall(req).execute().use { resp ->
                 val code = resp.code
                 if (code == 429) {
