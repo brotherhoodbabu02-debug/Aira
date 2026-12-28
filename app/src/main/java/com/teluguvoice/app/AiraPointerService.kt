@@ -76,6 +76,9 @@ class AiraPointerService : AccessibilityService() {
     @Volatile
     private var numbersShowing: Boolean = false
 
+    @Volatile
+    private var lastWindowChangeMs: Long = 0L
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -83,7 +86,26 @@ class AiraPointerService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // On-demand only — we do not continuously scrape or upload screen content.
+        // Privacy-first: never scrape or upload passively — only timestamp UI transitions for fast smart settle.
+        val et = event?.eventType ?: return
+        if (et == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || et == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            lastWindowChangeMs = System.currentTimeMillis()
+        }
+    }
+
+    /** Waits dynamically until the screen actually updates (fast apps proceed in ~60ms, slow apps wait up to maxWaitMs). */
+    fun waitForScreenChange(sinceMs: Long, minWaitMs: Long = 50L, maxWaitMs: Long = 700L) {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        try {
+            if (minWaitMs > 0L) Thread.sleep(minWaitMs)
+            while (System.currentTimeMillis() < deadline) {
+                if (lastWindowChangeMs > sinceMs) {
+                    Thread.sleep(45L)
+                    return
+                }
+                Thread.sleep(30L)
+            }
+        } catch (_: InterruptedException) { }
     }
 
     override fun onInterrupt() {
