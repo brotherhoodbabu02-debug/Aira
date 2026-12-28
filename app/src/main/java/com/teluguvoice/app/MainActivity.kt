@@ -2401,6 +2401,51 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             }
         }
 
+        // 0e. Zero-LLM YouTube direct search ("youtube lo <query> search chey / pettu")
+        val ytPfx = listOf("youtube lo ", "యూట్యూబ్ లో ", "search youtube for ", "youtube search ").firstOrNull { lower.startsWith(it) }
+        if (ytPfx != null && lower.length > ytPfx.length + 2) {
+            var q = lower.removePrefix(ytPfx).trim()
+            for (sfx in listOf(" search chey", " search cheyyi", " pettu", " play chey", " play cheyyi", " chupinchu", " సెర్చ్ చేయి", " పెట్టు", " ప్లే చేయి")) {
+                if (q.endsWith(sfx)) { q = q.removeSuffix(sfx).trim(); break }
+            }
+            if (q.isNotBlank() && q !in setOf("manchi movie", "good song", "manchi pata", "good movie", "manchi video")) {
+                AiChatHelper.cancelActiveStream()
+                val ytIntent = Intent(Intent.ACTION_SEARCH).apply {
+                    setPackage("com.google.android.youtube")
+                    putExtra("query", q)
+                }
+                val launched = svc.launchIntentSafely(ytIntent) || svc.launchIntentSafely(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https:" + "//" + "www.youtube.com/results?search_query=" + Uri.encode(q)))
+                )
+                if (launched) {
+                    svc.showStatusPill("YouTube: $q", android.graphics.Color.parseColor("#34D399"))
+                    return true
+                }
+            }
+        }
+
+        // 0f. Zero-LLM Google Maps direct search ("maps lo <place> chupinchu")
+        val mapPfx = listOf("maps lo ", "google maps lo ", "మ్యాప్స్ లో ", "navigate to ").firstOrNull { lower.startsWith(it) }
+        if (mapPfx != null && lower.length > mapPfx.length + 2) {
+            var place = lower.removePrefix(mapPfx).trim()
+            for (sfx in listOf(" chupinchu", " search chey", " search cheyyi", " pettu", " open chey", " చూపించు", " సెర్చ్ చేయి")) {
+                if (place.endsWith(sfx)) { place = place.removeSuffix(sfx).trim(); break }
+            }
+            if (place.isNotBlank()) {
+                AiChatHelper.cancelActiveStream()
+                val mapIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(place))).apply {
+                    setPackage("com.google.android.apps.maps")
+                }
+                val launched = svc.launchIntentSafely(mapIntent) || svc.launchIntentSafely(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(place)))
+                )
+                if (launched) {
+                    svc.showStatusPill("Maps: $place", android.graphics.Color.parseColor("#34D399"))
+                    return true
+                }
+            }
+        }
+
         val directAct: Pair<String, String>? = when {
             lower in listOf("pause", "pause song", "pause music", "pause the song", "pause it", "stop song", "stop music", "pata aapu", "పాజ్", "పాట ఆపు") -> "media_pause" to ""
             lower in listOf("resume", "resume song", "resume music", "continue song", "play song", "unpause", "malli play chey", "మళ్ళీ ప్లే చేయి") -> "media_play" to ""
@@ -2599,6 +2644,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                         spokenReply = "Banking and payment apps require manual tap."
                                         history.add("open_app($tgt)=blocked")
                                     } else {
+                                        val beforeOpenMs = System.currentTimeMillis()
                                         val (opened, _) = openAppSafely(context, tgt, safeModeEnabled) { }
                                         if (opened) {
                                             didSimpleOpen = true
@@ -2610,7 +2656,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                             } else {
                                                 svc.showStatusPill("Opened $tgt", android.graphics.Color.parseColor("#34D399"))
                                             }
-                                            try { Thread.sleep(250L) } catch (_: InterruptedException) {}
+                                            svc.waitForScreenChange(sinceMs = beforeOpenMs, minWaitMs = 90L, maxWaitMs = 750L)
                                         }
                                         history.add("open_app($tgt)=${if (opened) "ok" else "fail"}")
                                     }
@@ -2640,6 +2686,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                 }
                                 else -> {
                                     didAnyPhoneAction = true
+                                    val beforeActMs = System.currentTimeMillis()
                                     val (ok, _) = svc.executeAction(act, tgt)
                                     history.add("$act($tgt)=${if (ok) "ok" else "fail"}")
                                     if (ok) {
@@ -2650,7 +2697,14 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                             svc.showStatusPill("⚡ ${totalMs}ms", android.graphics.Color.parseColor("#34D399"))
                                         }
                                         if (act == "type_and_enter") didSearchEnter = true
-                                        try { Thread.sleep(90L) } catch (_: InterruptedException) {}
+                                        svc.waitForScreenChange(sinceMs = beforeActMs, minWaitMs = 45L, maxWaitMs = 420L)
+                                    } else if (pendingLookJpeg == null && act in setOf("tap_element", "tap_xy", "long_press", "long_press_xy", "type_and_enter")) {
+                                        // Skydive-style Auto-Vision Fallback: when a blind tap fails, safely capture screen so next round sees exact coordinates
+                                        pendingLookJpeg = svc.captureSafeScreenJpeg()
+                                        if (pendingLookJpeg != null) {
+                                            roundNeedsNext = true
+                                            history.add("auto_look_after_fail=ok")
+                                        }
                                     }
                                 }
                             }
