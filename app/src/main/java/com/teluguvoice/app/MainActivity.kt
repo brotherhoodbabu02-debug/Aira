@@ -1043,7 +1043,15 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             if (!isMuted && !isSpeaking && !isThinkingAi && !turboMissionRunning && pendingAction == null && lastSpeechTimeMs > 0L) {
                 val silentMs = System.currentTimeMillis() - lastSpeechTimeMs
                 if (silentMs >= 120_000L) {
-                    endConversation()
+                    silentFastSpeech.stop()
+                    silentVadEngine.stop()
+                    handsFreeActive = false
+                    turboMissionRunning = false
+                    isMuted = false
+                    voiceRmsLevel = 0f
+                    try { speechRecognizer.stopListening() } catch (_: Exception) { }
+                    isListening = false
+                    AiraPointerService.instance?.hideStatusPill()
                     statusText = "2 నిమిషాలు నిశ్శబ్దం ఉన్నందున మైక్ ఆపబడింది."
                     break
                 }
