@@ -827,6 +827,7 @@ class SilentVoiceVadEngine(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val running = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
+    private val cooldownFrames = java.util.concurrent.atomic.AtomicInteger(0)
     private var workerThread: Thread? = null
     private var audioRecord: AudioRecord? = null
     private var aec: AcousticEchoCanceler? = null
@@ -835,6 +836,10 @@ class SilentVoiceVadEngine(private val context: Context) {
     fun isRunning(): Boolean = running.get()
 
     fun setPaused(pause: Boolean) {
+        if (!pause && paused.get()) {
+            // Drop first 20 frames (400ms) after AI finishes speaking to prevent speaker-echo self-triggering
+            cooldownFrames.set(20)
+        }
         paused.set(pause)
     }
 
@@ -892,7 +897,8 @@ class SilentVoiceVadEngine(private val context: Context) {
             var inSpeech = false
             var speechFrames = 0
             var silentFrames = 0
-            var noiseFloor = 420.0
+            var consecutiveSpeech = 0
+            var noiseFloor = 450.0
             var rmsReportTick = 0
             var lastReportedRms = -1f
 
@@ -911,6 +917,14 @@ class SilentVoiceVadEngine(private val context: Context) {
                         silentFrames = 0
                         speechStream.reset()
                     }
+                    consecutiveSpeech = 0
+                    preRoll.clear()
+                    continue
+                }
+
+                if (cooldownFrames.get() > 0) {
+                    cooldownFrames.decrementAndGet()
+                    consecutiveSpeech = 0
                     preRoll.clear()
                     continue
                 }
@@ -938,21 +952,26 @@ class SilentVoiceVadEngine(private val context: Context) {
                 }
 
                 val frameCopy = pcmBuf.copyOf(nRead)
-                val startThreshold = (noiseFloor * 2.35).coerceIn(700.0, 2600.0)
-                val keepThreshold = (noiseFloor * 1.85).coerceIn(560.0, 2100.0)
+                val startThreshold = (noiseFloor * 2.65).coerceIn(850.0, 2900.0)
+                val keepThreshold = (noiseFloor * 1.95).coerceIn(620.0, 2200.0)
 
                 if (!inSpeech) {
                     // Track ambient noise floor gently when quiet
                     if (rms < startThreshold) {
                         noiseFloor = noiseFloor * 0.96 + rms * 0.04
+                        consecutiveSpeech = 0
+                    } else {
+                        consecutiveSpeech++
                     }
                     preRoll.addLast(frameCopy)
-                    while (preRoll.size > 10) preRoll.removeFirst()
+                    while (preRoll.size > 12) preRoll.removeFirst()
 
-                    if (rms >= startThreshold) {
+                    // Require 3 consecutive speech frames (60ms) so random clicks/noise never trigger false replies
+                    if (consecutiveSpeech >= 3) {
                         inSpeech = true
-                        speechFrames = 1
+                        speechFrames = consecutiveSpeech
                         silentFrames = 0
+                        consecutiveSpeech = 0
                         speechStream.reset()
                         for (pr in preRoll) speechStream.write(pr)
                         preRoll.clear()
@@ -967,14 +986,15 @@ class SilentVoiceVadEngine(private val context: Context) {
                         silentFrames++
                     }
 
-                    // End of utterance: ~380ms silence (19 frames) so natural Telugu pauses are never chopped
+                    // End of utterance: ~560ms silence (28 frames) so natural Telugu pauses are never chopped mid-sentence
                     val totalFrames = speechFrames + silentFrames
-                    if (silentFrames >= 19 || totalFrames >= 500) {
+                    if (silentFrames >= 28 || totalFrames >= 600) {
                         val rawPcm = speechStream.toByteArray()
-                        val validSpeech = speechFrames >= 8 && rawPcm.size >= 6400
+                        val validSpeech = speechFrames >= 14 && rawPcm.size >= 11200
                         inSpeech = false
                         speechFrames = 0
                         silentFrames = 0
+                        consecutiveSpeech = 0
                         speechStream.reset()
                         if (validSpeech) {
                             val trimmedPcm = trimLeadingSilencePcm16(rawPcm, threshold = (noiseFloor * 1.4).coerceIn(320.0, 1200.0))
