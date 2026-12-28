@@ -425,6 +425,88 @@ object AiChatHelper {
         }
     }
 
+
+    /**
+     * Streams Despina PCM audio (24kHz 16-bit mono) chunk-by-chunk over SSE so playback
+     * begins immediately instead of waiting for the entire sentence to synthesize.
+     */
+    fun streamVoicePcm(
+        text: String,
+        voiceName: String = UsageQuotaManager.DEFAULT_VOICE_NAME,
+        onChunk: (ByteArray) -> Unit,
+        onDone: (fullPcm: ByteArray?, isRateLimit: Boolean, error: String?) -> Unit
+    ) {
+        val byokKey = activeDirectKey()
+        if (byokKey == null) {
+            onDone(null, false, "No API key")
+            return
+        }
+        try {
+            val encKey = URLEncoder.encode(byokKey, "UTF-8")
+            val targetUrl = GEMINI_API_BASE + DIRECT_TTS_MODEL + ":streamGenerateContent?alt=sse&key=" + encKey
+            val payload = JSONObject().apply {
+                put("contents", JSONArray().put(JSONObject().apply {
+                    put("parts", JSONArray().put(JSONObject().put("text", text.take(300))))
+                }))
+                put("generationConfig", JSONObject().apply {
+                    put("responseModalities", JSONArray().put("AUDIO"))
+                    put("speechConfig", JSONObject().apply {
+                        put("voiceConfig", JSONObject().apply {
+                            put("prebuiltVoiceConfig", JSONObject().put("voiceName", voiceName))
+                        })
+                    })
+                })
+            }
+            val req = Request.Builder()
+                .url(targetUrl)
+                .header("Accept", "text/event-stream")
+                .post(payload.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
+                .build()
+
+            val fullOut = java.io.ByteArrayOutputStream(32768)
+            turboHttp.newCall(req).execute().use { resp ->
+                val code = resp.code
+                if (code == 429) {
+                    onDone(null, true, "Daily Gemini voice limit reached.")
+                    return
+                }
+                if (code !in 200..299) {
+                    onDone(null, false, "HTTP $code")
+                    return
+                }
+                val reader = resp.body?.charStream()?.buffered()
+                if (reader == null) {
+                    onDone(null, false, "Empty stream")
+                    return
+                }
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    val trimmed = line?.trim().orEmpty()
+                    if (!trimmed.startsWith("data:")) continue
+                    val jsonStr = trimmed.removePrefix("data:").trim()
+                    if (jsonStr.isEmpty() || jsonStr == "[DONE]") continue
+                    val b64 = extractAudioBase64FromResponse(jsonStr)
+                    if (b64.isNotEmpty()) {
+                        val pcm = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                        if (pcm.isNotEmpty()) {
+                            fullOut.write(pcm)
+                            onChunk(pcm)
+                        }
+                    }
+                }
+            }
+            val allBytes = fullOut.toByteArray()
+            if (allBytes.size > 100) {
+                UsageQuotaManager.reportSuccess()
+                onDone(allBytes, false, null)
+            } else {
+                onDone(null, false, "No audio chunks")
+            }
+        } catch (e: Exception) {
+            onDone(null, false, e.message ?: "Stream error")
+        }
+    }
+
     fun previewVoice(
         text: String,
         voiceName: String = UsageQuotaManager.DEFAULT_VOICE_NAME,
