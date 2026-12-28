@@ -611,7 +611,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
 
         val durationMs = (pcmBytes.size.toLong() * 1000L) / 48000L
         audioDoneJob = scope.launch {
-            delay(durationMs + 120L)
+            delay(durationMs + 380L)
             isSpeaking = false
             lastSpeechTimeMs = System.currentTimeMillis()
             if (silentFastSpeech.isRunning() || silentVadEngine.isRunning()) {
@@ -673,25 +673,104 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             isSpeaking = true
             ttsFetchJob = scope.launch {
                 UsageQuotaManager.recordTtsRequest(context)
-                val res = withContext(Dispatchers.IO) {
-                    AiChatHelper.previewVoice(text, selectedVoiceName, mood.name)
-                }
-                if (res is AiResult.Success && res.audioBase64.isNotEmpty()) {
-                    try {
-                        val pcmBytes = Base64.decode(res.audioBase64, Base64.DEFAULT)
-                        if (pcmBytes.size > 100) {
-                            LocalVoiceCache.savePcmBytes(context, text, pcmBytes)
-                            playPcmBytes(pcmBytes)
-                            return@launch
+                var streamedOk = false
+                var hitRateLimit = false
+                var totalPcmWritten = 0L
+                var playStartMs = 0L
+                var streamTrack: AudioTrack? = null
+
+                withContext(Dispatchers.IO) {
+                    AiChatHelper.streamVoicePcm(
+                        text = text,
+                        voiceName = selectedVoiceName,
+                        onChunk = { chunk ->
+                            try {
+                                if (streamTrack == null) {
+                                    val minStreamBuf = AudioTrack.getMinBufferSize(
+                                        24000,
+                                        AudioFormat.CHANNEL_OUT_MONO,
+                                        AudioFormat.ENCODING_PCM_16BIT
+                                    ).coerceAtLeast(4096)
+                                    val tr = AudioTrack.Builder()
+                                        .setAudioAttributes(
+                                            AudioAttributes.Builder()
+                                                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                                .build()
+                                        )
+                                        .setAudioFormat(
+                                            AudioFormat.Builder()
+                                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                                .setSampleRate(24000)
+                                                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                                                .build()
+                                        )
+                                        .setBufferSizeInBytes(minStreamBuf * 2)
+                                        .setTransferMode(AudioTrack.MODE_STREAM)
+                                        .build()
+                                    tr.play()
+                                    streamTrack = tr
+                                    activeAudioTrack = tr
+                                    playStartMs = System.currentTimeMillis()
+                                    if (!AiraLatencyTracker.firstTtsLogged && AiraLatencyTracker.speechEndMs > 0L) {
+                                        AiraLatencyTracker.firstTtsLogged = true
+                                        val ttsMs = AiraLatencyTracker.mark("7_first_tts_audio", "stream_chunk=${chunk.size}B")
+                                        if (!AiraLatencyTracker.firstActionLogged) {
+                                            mainHandler.post { lastActionLatencyMs = ttsMs }
+                                        }
+                                    }
+                                }
+                                streamTrack?.write(chunk, 0, chunk.size)
+                                totalPcmWritten += chunk.size.toLong()
+                                streamedOk = true
+                            } catch (_: Throwable) { }
+                        },
+                        onDone = { fullPcm, isRl, _ ->
+                            hitRateLimit = isRl
+                            if (fullPcm != null && fullPcm.size > 100) {
+                                LocalVoiceCache.savePcmBytes(context, text, fullPcm)
+                            }
                         }
-                    } catch (_: Exception) { }
-                } else if (res is AiResult.Error && res.isRateLimit) {
+                    )
+                }
+
+                if (streamedOk && totalPcmWritten > 0L) {
+                    val totalAudioMs = (totalPcmWritten * 1000L) / 48000L
+                    val elapsedMs = if (playStartMs > 0L) (System.currentTimeMillis() - playStartMs) else 0L
+                    val remainMs = (totalAudioMs - elapsedMs).coerceAtLeast(0L)
+                    delay(remainMs + 380L)
+                    try {
+                        streamTrack?.stop()
+                        streamTrack?.release()
+                    } catch (_: Throwable) { }
+                    if (activeAudioTrack == streamTrack) activeAudioTrack = null
+                    isSpeaking = false
+                    lastSpeechTimeMs = System.currentTimeMillis()
+                    if (silentFastSpeech.isRunning() || silentVadEngine.isRunning()) {
+                        if (handsFreeActive && !isMuted && !isCountingDown) {
+                            statusText = "Listening..."
+                            isListening = true
+                            if (silentFastSpeech.isRunning()) silentFastSpeech.setPaused(false)
+                            if (silentVadEngine.isRunning()) silentVadEngine.setPaused(false)
+                        }
+                    } else if (handsFreeActive && !liveVoiceActive && !isMuted && !isCountingDown && !isListening) {
+                        startListeningRef?.invoke()
+                    }
+                    return@launch
+                }
+
+                if (hitRateLimit) {
                     UsageQuotaManager.report429RateLimit()
                 }
                 isSpeaking = false
                 if (ttsReady) {
                     applyMoodTts(mood)
                     tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
+                } else if (handsFreeActive && !isMuted && silentVadEngine.isRunning()) {
+                    lastSpeechTimeMs = System.currentTimeMillis()
+                    statusText = "Listening..."
+                    isListening = true
+                    silentVadEngine.setPaused(false)
                 }
             }
             return
@@ -700,6 +779,11 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         if (ttsReady) {
             applyMoodTts(mood)
             tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "aira_utt")
+        } else if (handsFreeActive && !isMuted && silentVadEngine.isRunning()) {
+            lastSpeechTimeMs = System.currentTimeMillis()
+            statusText = "Listening..."
+            isListening = true
+            silentVadEngine.setPaused(false)
         }
     }
 
@@ -956,16 +1040,11 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     LaunchedEffect(handsFreeActive, liveVoiceActive, isMuted, isSpeaking, isThinkingAi, pendingAction) {
         while (handsFreeActive && !liveVoiceActive) {
             delay(1000L)
-            if (!isMuted && !isSpeaking && !isThinkingAi && pendingAction == null) {
+            if (!isMuted && !isSpeaking && !isThinkingAi && !turboMissionRunning && pendingAction == null && lastSpeechTimeMs > 0L) {
                 val silentMs = System.currentTimeMillis() - lastSpeechTimeMs
-                if (silentMs >= 30_000L) {
-                    handsFreeActive = false
-        turboMissionRunning = false
-                    isMuted = false
-                    voiceRmsLevel = 0f
-                    try { speechRecognizer.stopListening() } catch (_: Exception) { }
-                    isListening = false
-                    statusText = "30 సెకన్లు నిశ్శబ్దం ఉన్నందున మైక్ ఆపబడింది."
+                if (silentMs >= 120_000L) {
+                    endConversation()
+                    statusText = "2 నిమిషాలు నిశ్శబ్దం ఉన్నందున మైక్ ఆపబడింది."
                     break
                 }
             }
@@ -2474,6 +2553,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
             val history = mutableListOf<String>()
             var resolvedGoal = textGoal?.trim().orEmpty()
             var spokenReply: String? = null
+            var alreadySpokeInStream = false
             var didAnyPhoneAction = false
             var pendingLookJpeg: ByteArray? = null
             try {
@@ -2545,7 +2625,18 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                                     }
                                 }
                                 "say" -> {
-                                    if (tgt.isNotBlank()) spokenReply = tgt
+                                    val cleanSay = tgt.trim()
+                                    val isFiller = cleanSay.lowercase().replace(".", "") in setOf("done", "ok", "okay", "completed")
+                                    if (cleanSay.isNotBlank() && !isFiller) {
+                                        spokenReply = cleanSay
+                                        if (!alreadySpokeInStream) {
+                                            alreadySpokeInStream = true
+                                            mainHandler.post {
+                                                statusText = cleanSay
+                                                speak(cleanSay, addToChat = true, allowCloudTts = true)
+                                            }
+                                        }
+                                    }
                                 }
                                 else -> {
                                     didAnyPhoneAction = true
@@ -2584,16 +2675,17 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                 mainHandler.post {
                     turboMissionRunning = false
                     isThinkingAi = false
+                    lastSpeechTimeMs = System.currentTimeMillis()
                     if (didAnyPhoneAction) {
                         svc.showStatusPill("Done", android.graphics.Color.parseColor("#34D399"))
                     }
                     val cleanReply = spokenReply?.trim()
                     val isFillerDone = cleanReply != null && cleanReply.lowercase().replace(".", "") in setOf("done", "ok", "okay", "completed")
                     val finalSay = if (isFillerDone) null else cleanReply
-                    if (!finalSay.isNullOrBlank()) {
+                    if (!finalSay.isNullOrBlank() && !alreadySpokeInStream) {
                         statusText = finalSay
                         speak(finalSay, addToChat = true, allowCloudTts = true)
-                    } else if (silentFastSpeech.isRunning() || silentVadEngine.isRunning()) {
+                    } else if (!alreadySpokeInStream && (silentFastSpeech.isRunning() || silentVadEngine.isRunning())) {
                         statusText = "Listening..."
                         isListening = true
                         if (silentFastSpeech.isRunning()) silentFastSpeech.setPaused(false)
@@ -2625,6 +2717,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         }
         stopAllAudio()
         liveManager.disconnect()
+        lastSpeechTimeMs = System.currentTimeMillis()
         handsFreeActive = true
         isMuted = false
         isListening = true
@@ -2642,11 +2735,13 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
         silentVadEngine.start(
             onRmsLevel = { lvl -> voiceRmsLevel = lvl },
             onSpeechStart = {
+                lastSpeechTimeMs = System.currentTimeMillis()
                 isListening = true
                 statusText = "Hearing you..."
                 AiChatHelper.warmConnection()
             },
             onSpeechClipReady = { wavBytes ->
+                lastSpeechTimeMs = System.currentTimeMillis()
                 runUnifiedMission(wavBytes = wavBytes, textGoal = null)
             },
             onError = { errMsg ->
