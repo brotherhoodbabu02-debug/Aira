@@ -457,6 +457,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     val silentFastSpeech = remember { SilentFastSpeechListener(context) }
     val speechRecognizer = remember { SpeechRecognizer.createSpeechRecognizer(context) }
     var startListeningRef by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var startSilentAgentRef by remember { mutableStateOf<(() -> Unit)?>(null) }
     var processNextQueueRef by remember { mutableStateOf<(() -> Unit)?>(null) }
     var startLiveCallRef by remember { mutableStateOf<(() -> Unit)?>(null) }
     var activeLiveQuestion by remember { mutableStateOf("") }
@@ -1687,26 +1688,24 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     }
 
     fun startLiveVoiceCall() {
+        val keyNow = AiraByokPrefs.getUserApiKey(context).trim()
+        if (keyNow.length < 10) {
+            showStartupSetupDialog = true
+            return
+        }
+        AiChatHelper.directApiKey = keyNow
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             showMicConsent = true
             return
         }
-        if (!onlineAiConsentGiven) {
-            pendingStartLiveAfterConsent = true
-            showOnlineAiConsent = true
-            speak("సాధారణ ప్రశ్నలకు సమాధానం చెప్పడానికి ఒక్కసారి అనుమతి ఇవ్వండి అండీ.")
-            return
-        }
         if (!isNetworkAvailable(context)) {
-            speak("ఇంటర్నెట్ లేదు అండీ. ఆఫ్‌లైన్ లో టార్చ్, కాల్, అలారం పని చేస్తాయి.", addToChat = true, allowCloudTts = false)
+            speak("ఇంటర్నెట్ లేదు మామా. ఆఫ్‌లైన్ లో టార్చ్, కాల్, అలారం పని చేస్తాయి.", addToChat = true, allowCloudTts = false)
             return
         }
-        if (UsageQuotaManager.shouldUseAndroidTtsFallback(context, isLiveApiActive = true)) {
-            speak("ఫ్రీ కోటా పరిమితి దగ్గరలో ఉంది, కాసేపు సాధారణ వాయిస్ లో మాట్లాడుదాం.", addToChat = true, allowCloudTts = false)
-            handsFreeActive = true
-            startListeningRef?.invoke()
-            return
-        }
+        try {
+            HandsFreeMicService.start(context)
+            micServiceStarted = true
+        } catch (_: Exception) { }
 
         if (alwaysListeningEnabled) {
             try { WakeWordService.pauseForLive(context) } catch (_: Exception) { }
@@ -1969,12 +1968,8 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         UsageQuotaManager.report429RateLimit()
                         speak("ఫ్రీ కోటా నిండిపోయింది అండీ, కాసేపు Android వాయిస్ లో మాట్లాడుతాను.", addToChat = true, allowCloudTts = false)
                     } else {
-                        AiraSafety.logActivity("Live Fallback -> Standard Voice ($reason)")
-                        handsFreeActive = true
-                        isMuted = false
-                        lastSpeechTimeMs = System.currentTimeMillis()
-                        statusText = "వింటున్నాను... మాట్లాడండి"
-                        mainHandler.post { startListeningRef?.invoke() }
+                        AiraSafety.logActivity("Live Fallback -> Silent VAD ($reason)")
+                        mainHandler.post { startSilentAgentRef?.invoke() }
                     }
                 }
 
@@ -3113,6 +3108,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
     LaunchedEffect(Unit) {
         AiraDeviceCache.warmAllAsync(context)
         startListeningRef = { startListening() }
+        startSilentAgentRef = { startSilentVoiceAgent() }
     }
 
     DisposableEffect(Unit) {
@@ -3893,7 +3889,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                         if (silentFastSpeech.isRunning() || silentVadEngine.isRunning() || handsFreeActive || liveVoiceActive) {
                             endConversation()
                         } else {
-                            startSilentVoiceAgent()
+                            startLiveVoiceCall()
                         }
                     }
                 )
@@ -4030,7 +4026,7 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     if (isSessionRunning) {
                         endConversation()
                     } else {
-                        startSilentVoiceAgent()
+                        startLiveVoiceCall()
                     }
                 }
         ) {
