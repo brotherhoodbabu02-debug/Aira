@@ -759,6 +759,23 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     return@launch
                 }
 
+                if (!hitRateLimit) {
+                    val retryRes = withContext(Dispatchers.IO) {
+                        AiChatHelper.previewVoice(text, selectedVoiceName, mood.name)
+                    }
+                    if (retryRes is AiResult.Success && retryRes.audioBase64.isNotEmpty()) {
+                        try {
+                            val pcmBytes = Base64.decode(retryRes.audioBase64, Base64.DEFAULT)
+                            if (pcmBytes.size > 100) {
+                                LocalVoiceCache.savePcmBytes(context, text, pcmBytes)
+                                playPcmBytes(pcmBytes)
+                                return@launch
+                            }
+                        } catch (_: Exception) { }
+                    } else if (retryRes is AiResult.Error && retryRes.isRateLimit) {
+                        hitRateLimit = true
+                    }
+                }
                 if (hitRateLimit) {
                     UsageQuotaManager.report429RateLimit()
                 }
@@ -2622,12 +2639,16 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     var didSearchEnter = false
                     var didSimpleOpen = false
 
+                    val chatCtxSnapshot = chatMessages.takeLast(4).joinToString("\n") { turn ->
+                        (if (turn.isUser) "User: " else "Aira: ") + turn.text.take(90)
+                    }
                     AiChatHelper.streamAudioOrTextPlan(
                         wavBytes = if (round == 1) wavBytes else null,
                         textGoal = if (round == 1 && wavBytes != null) null else resolvedGoal.ifBlank { "Continue the user's request" },
                         screenMap = screenMap,
                         historySteps = history,
                         screenshotJpeg = roundJpeg,
+                        recentChatContext = chatCtxSnapshot,
                         onMove = { act, tgt ->
                             if (!turboMissionRunning) return@streamAudioOrTextPlan
                             if (act == "heard") {
@@ -3877,23 +3898,47 @@ fun AiraScreen(triggerVoiceSeq: Int = 0) {
                     }
                 )
 
-                val lastAi = if (subtitlesEnabled) chatMessages.lastOrNull { !it.isUser }?.text else null
-                val captionText = when {
-                    lastAi != null && (liveVoiceActive || isListening || isSpeaking || showTypeBar) -> lastAi
-                    liveVoiceActive || isListening || isThinkingAi -> statusText
+                val lastUserText = chatMessages.lastOrNull { it.isUser }?.text
+                val lastAiText = if (subtitlesEnabled) chatMessages.lastOrNull { !it.isUser }?.text else null
+                val liveStateLabel = when {
+                    isThinkingAi -> "Thinking..."
+                    isSpeaking -> "Speaking..."
+                    isListening && statusText == "Hearing you..." -> "Hearing you..."
+                    isListening || handsFreeActive || liveVoiceActive -> "Listening..."
                     else -> ""
                 }
-                if (captionText.isNotBlank()) {
-                    Spacer(Modifier.height(14.dp))
+                if (liveStateLabel.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
                     Text(
-                        text = captionText,
-                        fontSize = 14.sp,
+                        text = liveStateLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFB86B4B),
+                        textAlign = TextAlign.Center
+                    )
+                }
+                if (!lastUserText.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "You: $lastUserText",
+                        fontSize = 12.sp,
+                        color = Color(0xFF7B8580),
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        modifier = Modifier.fillMaxWidth(0.86f)
+                    )
+                }
+                if (!lastAiText.isNullOrBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = lastAiText,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Normal,
-                        lineHeight = 20.sp,
-                        color = Color(0xFF4A524E),
+                        lineHeight = 21.sp,
+                        color = Color(0xFF1F2623),
                         textAlign = TextAlign.Center,
                         maxLines = 3,
-                        modifier = Modifier.fillMaxWidth(0.86f)
+                        modifier = Modifier.fillMaxWidth(0.88f)
                     )
                 }
                 if (lastActionLatencyMs >= 0L) {
