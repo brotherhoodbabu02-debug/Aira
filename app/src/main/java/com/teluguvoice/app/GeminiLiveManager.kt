@@ -952,8 +952,8 @@ class SilentVoiceVadEngine(private val context: Context) {
                 }
 
                 val frameCopy = pcmBuf.copyOf(nRead)
-                val startThreshold = (noiseFloor * 2.65).coerceIn(850.0, 2900.0)
-                val keepThreshold = (noiseFloor * 1.95).coerceIn(620.0, 2200.0)
+                val startThreshold = (noiseFloor * 2.35).coerceIn(520.0, 2400.0)
+                val keepThreshold = (noiseFloor * 1.75).coerceIn(380.0, 1800.0)
 
                 if (!inSpeech) {
                     // Track ambient noise floor gently when quiet
@@ -990,7 +990,7 @@ class SilentVoiceVadEngine(private val context: Context) {
                     val totalFrames = speechFrames + silentFrames
                     if (silentFrames >= 28 || totalFrames >= 600) {
                         val rawPcm = speechStream.toByteArray()
-                        val validSpeech = speechFrames >= 14 && rawPcm.size >= 11200
+                        val validSpeech = speechFrames >= 10 && rawPcm.size >= 8000
                         inSpeech = false
                         speechFrames = 0
                         silentFrames = 0
