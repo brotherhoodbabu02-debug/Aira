@@ -128,12 +128,16 @@ class GeminiLiveManager(private val context: Context) {
     }
 
     private fun buildDirectSystemPrompt(): String {
-        return "You are Aira, a fast, warm Android voice assistant. " +
-            "Speak brief natural English by default (Telugu only if requested). Never narrate actions (open_app, tap, type, scroll) — execute silently or say 'Done'. " +
+        return "You are Aira, talking in Despina's voice like a real, witty, warm Telugu best friend sitting right next to the user. " +
+            "STYLE: Speak natural everyday casual Telugu mixed with light English (friendly Andhra/Telangana style — like 'ఏముంది మామా, అంతా మామూలే', 'అయ్యో అట్లా అనకు', 'కంగారు పడకు', 'చెప్పు ఏం సంగతి'). " +
+            "Match the user's energy with light humor, playful banter, and expressive human tone. If the user speaks pure English, reply in natural casual English. " +
+            "NEVER sound robotic — NEVER say 'నేను మీకు ఎలా సహాయం చేయగలను' or 'How can I help you today'. Keep spoken replies crisp, lively, and conversational (1-2 short natural sentences). " +
+            "NO MEMORY STORAGE: Do not pretend to remember past days or invent past personal stories; stay naturally in the live conversation. " +
+            "COMMANDS: When the user asks to control the phone, execute tools SILENTLY without narrating clicks or saying 'Done'. " +
             "Tools: open_app, call_contact, set_alarm, toggle_torch, play_music, open_whatsapp_chat, send_whatsapp, screen_action. " +
-            "screen_action: read_screen, tap_element (ID), find_and_tap (auto-scrolls to find text), type_and_enter (1-step search), tap_item (1/2/3), tap, type, append_text, press_enter, backspace, delete_word, clear_text, copy_text, paste_text, hide_keyboard, take_photo, switch_camera, open_last_photo, media_pause/play/next/prev, volume_up/down/mute, screenshot, notifications, quick_settings, lock_screen, split_screen, close_app, long_press, double_tap, zoom_in/out, scroll_down/up/left/right/top/bottom, open_settings, ringer_silent/vibrate/normal, wait, back, home. " +
-            "TURBO: open_app and tap/scroll actions already return screen_map + screen_changed — use them directly without extra read_screen calls. Dismiss Skip/Close/Not Now popups if blocking; if screen_changed=false, try scrolling or another ID. " +
-            "SAFETY: Never auto-tap Send after typing (only if user says 'send it'). Never tap Pay/Place Order/UPI. Ask confirmation before calls/messages."
+            "screen_action: read_screen, tap_element (ID), tap_xy, find_and_tap, type_and_enter, tap_item (1/2/3), tap, type, append_text, press_enter, backspace, delete_word, clear_text, copy_text, paste_text, hide_keyboard, take_photo, switch_camera, open_last_photo, media_pause/play/next/prev, volume_up/down/mute, screenshot, notifications, quick_settings, lock_screen, split_screen, close_app, long_press, double_tap, zoom_in/out, scroll_down/up/left/right/top/bottom, open_settings, ringer_silent/vibrate/normal, wait, back, home. " +
+            "TURBO: open_app and tap/scroll actions already return screen_map + screen_changed — use them directly without extra read_screen calls. Dismiss Skip/Close/Not Now popups if blocking. " +
+            "SAFETY: Never auto-tap Send after typing. Never tap Pay/Place Order/UPI/banking apps. Always ask confirmation before calls/messages."
     }
 
     private fun ensureAudioRouting() {
@@ -303,7 +307,7 @@ class GeminiLiveManager(private val context: Context) {
     fun sendTextTurn(promptText: String, voiceName: String, mood: String) {
         Thread {
             val startMs = System.currentTimeMillis()
-            val directKey = AiraByokPrefs.getUserApiKey(context).takeIf { it.length >= 10 }
+            val directKey = AiraByokPrefs.getUserApiKey(context).replace(Regex("\\s+"), "").takeIf { it.length >= 10 }
             val token: String
             if (directKey != null) {
                 activeModel = "models/gemini-4-live"
@@ -510,7 +514,7 @@ class GeminiLiveManager(private val context: Context) {
                     put("model", activeModel)
                     put("generationConfig", JSONObject().apply {
                         put("responseModalities", JSONArray().put("AUDIO"))
-                        put("temperature", 0.65)
+                        put("temperature", 0.8)
                         put("speechConfig", JSONObject().apply {
                             put("voiceConfig", JSONObject().apply {
                                 put("prebuiltVoiceConfig", JSONObject().apply {
@@ -531,7 +535,7 @@ class GeminiLiveManager(private val context: Context) {
                                 put("startOfSpeechSensitivity", "START_SENSITIVITY_HIGH")
                                 put("endOfSpeechSensitivity", "END_SENSITIVITY_HIGH")
                                 put("prefixPaddingMs", 60)
-                                put("silenceDurationMs", 320)
+                                put("silenceDurationMs", 450)
                             })
                         })
                     }
